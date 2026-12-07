@@ -124,21 +124,51 @@ export async function request<T>(
   return data as T
 }
 
+/**
+ * Timeouts del frontend (ADR-005 §2.1). Son los más largos de la cadena para
+ * que el gateway (5 s, 12 s para la propuesta, 20 s para subir un PDF) tenga
+ * tiempo de responder con su propio error o degradación antes de que el
+ * navegador abandone el pedido.
+ */
+const TIMEOUT_MS = 15_000
+const UPLOAD_TIMEOUT_MS = 25_000
+/** Espera antes del único reintento de un GET, para no golpear de inmediato. */
+const RETRY_DELAY_MS = 500
+
+/**
+ * Hace el fetch con timeout. Sólo los GET se reintentan, una vez y sólo ante
+ * un error de red: son idempotentes, y un POST o PUT podría haberse aplicado
+ * aunque no llegara la respuesta (para eso está la Idempotency-Key). Un
+ * timeout no se reintenta: el servidor está lento, no caído, y repetir el
+ * pedido sumaría carga.
+ */
 async function send(path: string, { method = 'GET', body, headers, anonymous = false }: RequestOptions): Promise<Response> {
   const isForm = body instanceof FormData
-  try {
-    return await fetch(`/api${path}`, {
-      method,
-      headers: {
-        Accept: 'application/json',
-        ...(body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {}),
-        ...(anonymous ? {} : authHeaders()),
-        ...headers,
-      },
-      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
-    })
-  } catch {
-    throw new ApiError(0, 'NETWORK', 'No hay conexión con el servidor. Revisá que el sistema esté levantado.', [], null)
+  const init: RequestInit = {
+    method,
+    headers: {
+      Accept: 'application/json',
+      ...(body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {}),
+      ...(anonymous ? {} : authHeaders()),
+      ...headers,
+    },
+    body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
+  }
+  const timeoutMs = isForm ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS
+  const attempts = method === 'GET' ? 2 : 1
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(`/api${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs) })
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'TimeoutError') {
+        throw new ApiError(0, 'TIMEOUT', CODE_MESSAGES.TIMEOUT, [], null)
+      }
+      if (attempt >= attempts) {
+        throw new ApiError(0, 'NETWORK', 'No hay conexión con el servidor. Revisá que el sistema esté levantado.', [], null)
+      }
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
+    }
   }
 }
 
