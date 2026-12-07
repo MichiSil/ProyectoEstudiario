@@ -44,10 +44,10 @@ func newTestSolr(t *testing.T) *Solr {
 // fakeSource es MongoDB en memoria para el indexador.
 type fakeSource map[string]model.Summary
 
-func (f fakeSource) ChangedSince(_ context.Context, since time.Time) ([]model.Summary, error) {
+func (f fakeSource) GetMany(_ context.Context, ids []string) ([]model.Summary, error) {
 	var out []model.Summary
-	for _, s := range f {
-		if !s.UpdatedAt.Before(since) {
+	for _, id := range ids {
+		if s, ok := f[id]; ok {
 			out = append(out, s)
 		}
 	}
@@ -120,12 +120,15 @@ func TestIntegracionIndexadorYBusqueda(t *testing.T) {
 	changed := 0
 	ix := &Indexer{Solr: solr, Source: src, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Changed: func(context.Context) { changed++ }}
-	if err := ix.Sync(ctx, time.Time{}); err != nil {
-		t.Fatal(err)
+	// Lo que hace el consumidor de forum.search-indexer con un evento de cada uno.
+	for _, id := range []string{"am2", "am2b", "fis", "pen"} {
+		if _, err := ix.Index(ctx, id); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Una sincronización con cambios avisa, para invalidar el listado cacheado (ADR-007).
-	if changed != 1 {
-		t.Errorf("Changed se llamó %d veces, se esperaba 1", changed)
+	// Cada evento indexado avisa, para invalidar el listado cacheado (ADR-007).
+	if changed != 4 {
+		t.Errorf("Changed se llamó %d veces, se esperaba 4", changed)
 	}
 
 	// Sólo los aprobados (RN-24). Sin tildes y en singular también encuentra (análisis en español).
@@ -141,7 +144,7 @@ func TestIntegracionIndexadorYBusqueda(t *testing.T) {
 	// Paginación.
 	ids(t, solr, model.SearchQuery{Sort: model.SortDate, Page: 2, Size: 2}, []string{"am2"}, true)
 
-	// Se elimina uno y se aprueba el pendiente: la próxima sincronización lo refleja (RN-26).
+	// Se elimina uno y se aprueba el pendiente: summary.deleted y summary.approved lo reflejan (RN-26).
 	later := time.Now().UTC()
 	fis := src["fis"]
 	fis.Status, fis.UpdatedAt = model.StatusDeleted, later
@@ -149,8 +152,17 @@ func TestIntegracionIndexadorYBusqueda(t *testing.T) {
 	pen := src["pen"]
 	pen.Status, pen.UpdatedAt, pen.PublishedAt = model.StatusApproved, later, &later
 	src["pen"] = pen
-	if err := ix.Sync(ctx, later.Add(-time.Second)); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"fis", "pen"} {
+		if _, err := ix.Index(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Un evento repetido, o de un resumen que ya no existe, deja el índice igual.
+	if r, err := ix.Index(ctx, "fis"); err != nil || r != Removed {
+		t.Fatalf("fis repetido: %v, %v", r, err)
+	}
+	if r, err := ix.Index(ctx, "no-existe"); err != nil || r != Removed {
+		t.Fatalf("no-existe: %v, %v", r, err)
 	}
 	ids(t, solr, model.SearchQuery{Text: "integrales"}, []string{"am2", "pen"}, false)
 	ids(t, solr, model.SearchQuery{Text: "cinematica"}, []string{}, true)

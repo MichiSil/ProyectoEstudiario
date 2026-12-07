@@ -43,7 +43,7 @@ const (
 // Outbox es lo que el relay lee y marca en MongoDB.
 type Outbox interface {
 	UnpublishedEvents(ctx context.Context, limit int) ([]model.PendingEvent, error)
-	MarkPublished(ctx context.Context, summaryID, eventID string, at time.Time) error
+	MarkPublished(ctx context.Context, p model.PendingEvent, at time.Time) error
 }
 
 // Publisher publica un evento y vuelve cuando el broker lo confirmó.
@@ -111,7 +111,7 @@ func (r *Relay) Flush(ctx context.Context) (int, error) {
 		if err := r.Publisher.Publish(ctx, p.Event); err != nil {
 			return published, err
 		}
-		if err := r.Outbox.MarkPublished(ctx, p.SummaryID, p.Event.EventID, r.now()); err != nil {
+		if err := r.Outbox.MarkPublished(ctx, p, r.now()); err != nil {
 			// Ya está en el broker: si no se marca, se publica de nuevo y el
 			// consumidor lo descarta por eventId.
 			return published, err

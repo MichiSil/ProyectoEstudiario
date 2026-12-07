@@ -2,87 +2,70 @@ package search
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/model"
 )
 
-// Métricas del indexador (ADR-006, ADR-011).
-var (
-	indexLag = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "forum_search_index_lag_seconds",
-		Help: "Retraso de la última sincronización con Solr: desde la aprobación más vieja de la tanda hasta que se mandó al índice (0 si no había cambios) (RN-26).",
-	})
-	indexLastSync = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "forum_search_index_last_sync_timestamp_seconds",
-		Help: "Momento de la última sincronización correcta con Solr. Si Solr no responde, deja de avanzar.",
-	})
-)
-
 // Source es lo que el indexador lee de MongoDB.
 type Source interface {
-	// ChangedSince devuelve los resúmenes modificados desde since, en cualquier estado.
-	ChangedSince(ctx context.Context, since time.Time) ([]model.Summary, error)
+	// GetMany devuelve los resúmenes con esos ids, en cualquier estado.
+	GetMany(ctx context.Context, ids []string) ([]model.Summary, error)
 	// EachApproved recorre todos los resúmenes aprobados.
 	EachApproved(ctx context.Context, fn func(model.Summary) error) error
 }
 
-// Valores por defecto del indexador (ADR-006, actualización del 2026-10-30).
-const (
-	DefaultSyncInterval      = 5 * time.Second
-	DefaultReconcileInterval = 5 * time.Minute
-	// overlap es cuánto hacia atrás se vuelve a mirar en cada sincronización,
-	// para no perder cambios escritos por otra instancia con el reloj un poco
-	// atrasado o que terminaron de guardarse durante la lectura anterior.
-	// Volver a indexar un resumen deja el índice igual, así que repetir no cuesta.
-	overlap = 30 * time.Second
-	batch   = 200
-)
+// DefaultReconcileInterval es cada cuánto se compara todo MongoDB con todo el
+// índice (ADR-006, actualización del 2026-12-07). Es la red de seguridad: lo
+// normal es que cada cambio llegue por la cola forum.search-indexer en segundos.
+const DefaultReconcileInterval = 15 * time.Minute
+
+const batch = 200
 
 // Indexer mantiene el core summaries igual a MongoDB:
 //
-//   - cada SyncInterval lee de MongoDB los resúmenes modificados (por
-//     updatedAt): si están aprobados los agrega o reemplaza, y si no, los
-//     borra del índice;
-//   - cada ReconcileInterval compara todo MongoDB con todo el índice y corrige
-//     lo que falte, sobre o tenga otra calificación.
+//   - Index pone al día un resumen: lo llama el consumidor de la cola
+//     forum.search-indexer por cada summary.approved, summary.deleted o
+//     summary.rated (internal/consumer);
+//   - Run aplica el esquema y reconcilia todo al arrancar y cada
+//     ReconcileInterval, por si algo se escapó (un mensaje en la DLQ, un
+//     cambio hecho a mano en MongoDB).
 //
-// Nunca usa datos viejos: siempre indexa el estado actual del resumen, así que
-// procesar dos veces lo mismo, o en otro orden, deja el índice igual. Con dos
-// instancias de forum-service las dos indexan, y el resultado es el mismo.
+// Nunca usa datos del evento: siempre indexa el estado actual del resumen, así
+// que procesar dos veces lo mismo, o en otro orden, deja el índice igual. Con
+// dos instancias de forum-service consumiendo la misma cola el resultado es
+// el mismo.
 type Indexer struct {
 	Solr              *Solr
 	Source            Source
 	Logger            *slog.Logger
-	SyncInterval      time.Duration
 	ReconcileInterval time.Duration
-	Now               func() time.Time
-	// Changed, si no es nil, se llama después de una sincronización que
-	// agregó o sacó resúmenes del índice (la usa la caché del listado).
+	// Changed, si no es nil, se llama después de agregar o sacar un resumen
+	// del índice (la usa la caché del listado).
 	Changed func(ctx context.Context)
+
+	schemaReady atomic.Bool
 }
 
-func (ix *Indexer) now() time.Time {
-	if ix.Now != nil {
-		return ix.Now().UTC()
+// Ready dice si se puede indexar: el esquema ya se aplicó y Solr responde. El
+// consumidor de la cola no toma mensajes mientras devuelva error.
+func (ix *Indexer) Ready(ctx context.Context) error {
+	if !ix.schemaReady.Load() {
+		return fmt.Errorf("%w: el esquema todavía no se aplicó", ErrUnavailable)
 	}
-	return time.Now().UTC()
+	return ix.Solr.Ping(ctx)
 }
 
-// Run prepara el esquema y sincroniza hasta que se cancele ctx. Si Solr no
+// Run aplica el esquema y reconcilia hasta que se cancele ctx. Si Solr no
 // está, espera y reintenta sin frenar el resto del servicio: mientras tanto
 // la búsqueda responde 503 y el foro sigue andando (ADR-010).
 func (ix *Indexer) Run(ctx context.Context) {
-	syncEvery, reconcileEvery := ix.SyncInterval, ix.ReconcileInterval
-	if syncEvery <= 0 {
-		syncEvery = DefaultSyncInterval
-	}
-	if reconcileEvery <= 0 {
-		reconcileEvery = DefaultReconcileInterval
+	every := ix.ReconcileInterval
+	if every <= 0 {
+		every = DefaultReconcileInterval
 	}
 
 	wait := time.Second
@@ -97,90 +80,57 @@ func (ix *Indexer) Run(ctx context.Context) {
 		}
 		wait = min(wait*2, 30*time.Second)
 	}
+	ix.schemaReady.Store(true)
 	ix.Logger.Info("esquema de Solr aplicado")
 
-	// Al arrancar, una reconciliación completa pone al día todo lo que pasó
-	// mientras el servicio estuvo apagado. Después alcanza con los cambios.
-	watermark := ix.now()
-	if err := ix.Reconcile(ctx); err != nil {
-		ix.Logger.Warn("falló la reconciliación inicial del índice", "error", err.Error())
-		watermark = time.Time{} // la próxima sincronización mira todo
-	}
-	lastReconcile := ix.now()
-
-	ticker := time.NewTicker(syncEvery)
-	defer ticker.Stop()
+	// Al arrancar, una reconciliación completa pone al día lo que pasó
+	// mientras el servicio estuvo apagado. Si falla, se reintenta en un minuto
+	// y no recién en el próximo intervalo.
 	for {
-		select {
-		case <-ctx.Done():
+		next := every
+		if err := ix.Reconcile(ctx); err != nil {
+			ix.Logger.Warn("falló la reconciliación del índice", "error", err.Error())
+			next = min(time.Minute, every)
+		}
+		if !sleep(ctx, next) {
 			return
-		case <-ticker.C:
 		}
-		if ix.now().Sub(lastReconcile) >= reconcileEvery {
-			if err := ix.Reconcile(ctx); err != nil {
-				ix.Logger.Warn("falló la reconciliación del índice", "error", err.Error())
-			} else {
-				lastReconcile = ix.now()
-			}
-		}
-		started := ix.now()
-		if err := ix.Sync(ctx, watermark.Add(-overlap)); err != nil {
-			// No se avanza la marca: la próxima vuelta reintenta lo mismo.
-			ix.Logger.Warn("falló la sincronización del índice", "error", err.Error())
-			continue
-		}
-		watermark = started
 	}
 }
 
-// Sync indexa los resúmenes modificados desde since. Los que cambiaron
-// antes de since + overlap ya se indexaron en la vuelta anterior y se repiten
-// sólo por seguridad: no se cuentan en el log ni en el retraso.
-func (ix *Indexer) Sync(ctx context.Context, since time.Time) error {
-	changed, err := ix.Source.ChangedSince(ctx, since)
+// Result es lo que hizo Index con un resumen.
+type Result int
+
+const (
+	Indexed Result = iota // estaba aprobado: se agregó o reemplazó en Solr
+	Removed               // no estaba aprobado o no existía: se borró del índice
+)
+
+// Index pone en Solr el estado actual de un resumen: si en MongoDB está
+// aprobado lo agrega o lo reemplaza; si no está aprobado o ya no existe, lo
+// borra (borrar algo que no está no es un error). Es idempotente.
+//
+// Si no puede leer MongoDB o escribir en Solr devuelve el error (con
+// ErrUnavailable si Solr no respondió) y no llama a Changed.
+func (ix *Indexer) Index(ctx context.Context, summaryID string) (Result, error) {
+	docs, err := ix.Source.GetMany(ctx, []string{summaryID})
 	if err != nil {
-		return err
+		return 0, fmt.Errorf("leer el resumen %s de MongoDB: %w", summaryID, err)
 	}
-	var upserts []Doc
-	var deletes []string
-	var indexed, removed int
-	var maxLag time.Duration
-	now, fresh := ix.now(), since.Add(overlap)
-	for _, s := range changed {
-		isNew := !s.UpdatedAt.Before(fresh)
-		if s.Status == model.StatusApproved {
-			upserts = append(upserts, ToDoc(s))
-			if isNew {
-				indexed++
-				if s.PublishedAt != nil {
-					maxLag = max(maxLag, now.Sub(*s.PublishedAt))
-				}
-			}
-		} else {
-			deletes = append(deletes, s.ID)
-			if isNew {
-				removed++
-			}
-		}
+	result := Removed
+	if len(docs) == 1 && docs[0].Status == model.StatusApproved {
+		result = Indexed
+		err = ix.Solr.Upsert(ctx, []Doc{ToDoc(docs[0])})
+	} else {
+		err = ix.Solr.Delete(ctx, []string{summaryID})
 	}
-	if err := ix.upsert(ctx, upserts); err != nil {
-		return err
+	if err != nil {
+		return 0, err
 	}
-	if err := ix.Solr.Delete(ctx, deletes); err != nil {
-		return err
+	if ix.Changed != nil {
+		ix.Changed(ctx)
 	}
-	indexLag.Set(maxLag.Seconds())
-	indexLastSync.SetToCurrentTime()
-	if indexed+removed > 0 {
-		// lagMs: cuánto pasó desde la aprobación más vieja de esta tanda hasta
-		// que se mandó a Solr (sin los ≤ 5 s de commitWithin). Sirve para medir
-		// RN-26: un aprobado aparece en menos de 1 minuto.
-		ix.Logger.Info("índice sincronizado", "indexed", indexed, "removed", removed, "lagMs", maxLag.Milliseconds())
-		if ix.Changed != nil {
-			ix.Changed(ctx)
-		}
-	}
-	return nil
+	return result, nil
 }
 
 // Reconcile compara MongoDB con el índice y corrige las diferencias. Devuelve
@@ -199,7 +149,7 @@ func (ix *Indexer) Reconcile(ctx context.Context) error {
 		case !ok:
 			added++
 		case hit.RatingCount != s.Rating.Count || float32(hit.RatingAvg) != float32(s.Rating.Average):
-			// La calificación sólo llega al índice por acá (ADR-006: hasta 5 min).
+			// Un summary.rated que se perdió (por ejemplo, en la DLQ).
 			updated++
 		default:
 			return nil
@@ -226,7 +176,11 @@ func (ix *Indexer) Reconcile(ctx context.Context) error {
 	if err := ix.Solr.Delete(ctx, stale); err != nil {
 		return err
 	}
+	// Si corrigió algo, algún evento se perdió o llegó a la DLQ: el log lo muestra.
 	ix.Logger.Info("índice reconciliado", "added", added, "updated", updated, "removed", len(stale))
+	if added+updated+len(stale) > 0 && ix.Changed != nil {
+		ix.Changed(ctx)
+	}
 	return nil
 }
 
@@ -258,15 +212,6 @@ func (ix *Indexer) Rebuild(ctx context.Context) (int, error) {
 		return total, err
 	}
 	return total, ix.Solr.Commit(ctx)
-}
-
-func (ix *Indexer) upsert(ctx context.Context, docs []Doc) error {
-	for start := 0; start < len(docs); start += batch {
-		if err := ix.Solr.Upsert(ctx, docs[start:min(start+batch, len(docs))]); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {

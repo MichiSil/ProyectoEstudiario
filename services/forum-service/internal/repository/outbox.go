@@ -7,6 +7,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/correlation"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/model"
 )
 
@@ -39,11 +40,38 @@ func (m *Mongo) UnpublishedEvents(ctx context.Context, limit int) (events []mode
 
 // MarkPublished marca un evento del outbox como publicado. No toca updatedAt:
 // publicar no es un cambio del resumen.
-func (m *Mongo) MarkPublished(ctx context.Context, summaryID, eventID string, at time.Time) error {
+//
+// Un summary.rated, en cambio, se saca del outbox: hay uno por calificación y
+// no es historia del resumen (ver model.EventRated).
+func (m *Mongo) MarkPublished(ctx context.Context, p model.PendingEvent, at time.Time) error {
 	return m.run(ctx, func(ctx context.Context) error {
-		_, err := m.summaries.UpdateOne(ctx,
-			bson.D{{Key: "_id", Value: summaryID}, {Key: "outbox.eventId", Value: eventID}},
-			bson.D{{Key: "$set", Value: bson.D{{Key: "outbox.$.publishedAt", Value: at}}}})
+		filter := bson.D{{Key: "_id", Value: p.SummaryID}, {Key: "outbox.eventId", Value: p.Event.EventID}}
+		update := bson.D{{Key: "$set", Value: bson.D{{Key: "outbox.$.publishedAt", Value: at}}}}
+		if p.Event.EventType == model.EventRated {
+			update = bson.D{{Key: "$pull", Value: bson.D{{Key: "outbox", Value: bson.D{{Key: "eventId", Value: p.Event.EventID}}}}}}
+		}
+		_, err := m.summaries.UpdateOne(ctx, filter, update)
 		return err
 	})
+}
+
+// ratedEvent arma el summary.rated que Rate guarda en el outbox, con el sobre
+// común del ADR-005 (3.2). Lo arma el repositorio, y no el service como los
+// de moderación, porque Rate tiene la misma firma en la caché
+// (internal/cached): así el evento se guarda en la misma escritura que el
+// promedio sin cambiar esa interfaz. data no lleva quién calificó.
+func ratedEvent(ctx context.Context, summaryID string, r model.Rating, at time.Time) model.OutboxEvent {
+	return model.OutboxEvent{
+		EventID:       model.NewEventID(),
+		EventType:     model.EventRated,
+		EventVersion:  1,
+		OccurredAt:    at,
+		Producer:      "forum-service",
+		CorrelationID: correlation.ID(ctx),
+		Data: map[string]any{
+			"summaryId": summaryID,
+			"rating":    map[string]any{"average": r.Average, "count": r.Count},
+			"ratedAt":   at,
+		},
+	}
 }

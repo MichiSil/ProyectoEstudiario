@@ -31,11 +31,11 @@ func (f *fakeOutbox) UnpublishedEvents(context.Context, int) ([]model.PendingEve
 	return out, nil
 }
 
-func (f *fakeOutbox) MarkPublished(_ context.Context, _, eventID string, _ time.Time) error {
+func (f *fakeOutbox) MarkPublished(_ context.Context, p model.PendingEvent, _ time.Time) error {
 	if f.markErr != nil {
 		return f.markErr
 	}
-	f.marked = append(f.marked, eventID)
+	f.marked = append(f.marked, p.Event.EventID)
 	return nil
 }
 

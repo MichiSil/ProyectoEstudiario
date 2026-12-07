@@ -164,7 +164,12 @@ func (s *Store) Rate(_ context.Context, summaryID, userID string, score int, at 
 	}
 	r.Average /= float64(r.Count)
 	doc := s.summaries[summaryID]
-	doc.Rating, doc.UpdatedAt = r, at // como MongoDB: el indexador ve el cambio
+	// Como MongoDB: el promedio y summary.rated en el outbox, en la misma escritura.
+	doc.Rating, doc.UpdatedAt = r, at
+	doc.Outbox = append(append([]model.OutboxEvent{}, doc.Outbox...), model.OutboxEvent{
+		EventID: model.NewEventID(), EventType: model.EventRated, EventVersion: 1, OccurredAt: at, Producer: "forum-service",
+		Data: map[string]any{"summaryId": summaryID, "rating": map[string]any{"average": r.Average, "count": r.Count}, "ratedAt": at},
+	})
 	s.summaries[summaryID] = doc
 	return r, nil
 }
