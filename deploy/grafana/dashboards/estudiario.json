@@ -727,7 +727,7 @@
     {
       "type": "stat",
       "title": "Retraso del índice de Solr",
-      "description": "Desde la aprobación más vieja de la última tanda hasta que se mandó a Solr (RN-26: menos de 1 minuto).",
+      "description": "Del último evento indexado: desde que pasó el cambio (aprobación, eliminación o calificación) hasta que se mandó a Solr (RN-26: menos de 1 minuto).",
       "id": 12,
       "datasource": {
         "type": "prometheus",
@@ -796,8 +796,8 @@
     },
     {
       "type": "stat",
-      "title": "Última sincronización con Solr",
-      "description": "Hace cuánto el indexador sincronizó bien por última vez. Si Solr está caído, crece.",
+      "title": "Indexador en pausa",
+      "description": "1 si el indexador no consume forum.search-indexer porque Solr no responde: los cambios esperan en RabbitMQ y se indexan cuando vuelve.",
       "id": 13,
       "datasource": {
         "type": "prometheus",
@@ -811,8 +811,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
-          "mappings": [],
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "Consumiendo", "index": 0 },
+                "1": { "text": "En pausa: Solr caído", "index": 1 }
+              }
+            }
+          ],
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -821,12 +829,8 @@
                 "value": null
               },
               {
-                "color": "orange",
-                "value": 30
-              },
-              {
                 "color": "red",
-                "value": 60
+                "value": 1
               }
             ]
           },
@@ -857,7 +861,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "time() - max(forum_search_index_last_sync_timestamp_seconds)",
+          "expr": "max(forum_search_indexer_paused)",
           "legendFormat": "__auto",
           "range": true,
           "instant": false
