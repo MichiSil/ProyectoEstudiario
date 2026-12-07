@@ -8,6 +8,9 @@ Recorren el flujo principal del plan de estudio de punta a punta (SPEC 10.2, CA-
 | `TestPropuestaConIANoDisponible` | 6) con la IA caída, la propuesta llega armada por reglas con el aviso `AI_FALLBACK` (CA-05) |
 | `TestAislamientoEntreEstudiantes` | Un estudiante no ve ni planifica los exámenes de otro (RN-03) |
 | `TestSinTokenRechaza` | Sin JWT el gateway responde 401, aunque el cliente mande `X-User-Id` |
+| `TestAgenteMCP_ConsultaYPropone` | Un cliente MCP real se conecta a `/api/planner/mcp` por el gateway con el JWT, ve sólo las 3 herramientas (ninguna confirma), lista materias y exámenes y propone un plan que **no** reserva nada; después el estudiante lo confirma por la API (SPEC 10.1, RN-37) |
+| `TestAgenteMCP_SoloVeAlEstudianteDelToken` | El agente de otro estudiante no ve los exámenes ajenos ni puede proponer para ellos (RN-36) |
+| `TestAgenteMCP_SinTokenRechaza` | Sin JWT el agente no se puede conectar |
 
 ## Cómo correrlos
 
