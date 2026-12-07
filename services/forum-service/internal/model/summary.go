@@ -49,10 +49,16 @@ type Author struct {
 	Consumer   string `bson:"consumer,omitempty"`
 }
 
-// Rating es la calificación de los estudiantes (RN-31).
+// Rating es la calificación de los estudiantes (RN-31). Sum y Count se
+// actualizan con una sola operación atómica por calificación, y Average se
+// calcula en esa misma operación (ADR-004): dos calificaciones simultáneas no
+// se pisan.
 type Rating struct {
 	Average float64 `bson:"average"` // 0 mientras Count sea 0
 	Count   int     `bson:"count"`
+	// Sum es la suma de los puntajes. Los documentos anteriores no la tienen:
+	// se calcula de Average y Count la primera vez que se califica.
+	Sum int `bson:"sum,omitempty"`
 }
 
 // FileRef es la referencia al PDF guardado en MinIO (ADR-003).
