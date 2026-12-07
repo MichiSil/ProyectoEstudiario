@@ -383,3 +383,38 @@ func TestMetricasDePropuestasYConfirmaciones(t *testing.T) {
 		t.Errorf("confirmaciones = %v, se esperaba %v", m.confirmations, want)
 	}
 }
+
+// nowRecorder anota el momento que recibe el generador.
+type nowRecorder struct {
+	next app.PlanGenerator
+	got  time.Time
+}
+
+func (g *nowRecorder) Generate(ctx context.Context, in app.ProposalInput) (app.Proposal, error) {
+	g.got = in.Now
+	return g.next.Generate(ctx, in)
+}
+
+// RN-11: una propuesta pedida unos segundos antes de una franja no puede
+// empezar en esa franja, porque al confirmarla ya habría empezado. Ninguna
+// sesión propuesta arranca antes de ProposalLeadTime (lo encontró el test
+// end-to-end del agente por MCP: propuesta a las 14:59:58, sesión a las 15:00).
+func TestProposePlan_NoEmpiezaEnSegundos(t *testing.T) {
+	svc, _, exam := setup(t)
+	justBefore := time.Date(2026, 10, 19, 17, 59, 58, 0, cba) // la franja empieza a las 18:00
+	rec := &nowRecorder{next: rules.Engine{}}
+	svc.Clock, svc.Generator = fixedClock{justBefore}, rec
+
+	plan, err := svc.ProposePlan(context.Background(), "est-1", exam.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := justBefore.Add(app.ProposalLeadTime); !rec.got.Equal(want) {
+		t.Errorf("el generador vio %v, se esperaba %v", rec.got, want)
+	}
+	for i, d := range plan.Drafts {
+		if d.Start.Before(justBefore.Add(app.ProposalLeadTime)) {
+			t.Errorf("la sesión %d empieza a las %s, a segundos de pedir la propuesta", i, d.Start.In(cba).Format("15:04:05"))
+		}
+	}
+}
