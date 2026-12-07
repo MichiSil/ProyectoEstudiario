@@ -8,7 +8,7 @@ Estudiario corre en una máquina virtual de Azure con el mismo `docker compose` 
 | `docker-compose.cloud.yml` | Agrega Caddy y cierra los puertos de los demás servicios |
 | `Caddyfile` | `/v1/*` y `/health` van a forum-service (capacidad para el Grupo 4); el resto, al frontend |
 
-**Despliegue actual:** https://estudiario-ucc.chilecentral.cloudapp.azure.com (VM `estudiario-vm`, región Chile Central).
+**Despliegue actual:** https://estudiario-ucc.northcentralus.cloudapp.azure.com (VM `estudiario-vm`, región North Central US). El 07/12 se migró desde Chile Central porque se terminó el crédito de la suscripción anterior; los datos de la nube vieja no se conservaron.
 
 ## 1. Crear la VM (una sola vez)
 
@@ -16,7 +16,7 @@ Estudiario corre en una máquina virtual de Azure con el mismo `docker compose` 
 2. En el portal: **Máquinas virtuales → Crear → Máquina virtual de Azure**.
    - **Imagen:** Ubuntu Server 24.04 LTS (x64).
    - **Tamaño:** `Standard_B2s` (2 vCPU, 4 GB). Cuesta unos USD 30 por mes del crédito.
-   - **Región:** la más cercana que la deje crear (por ejemplo *Brazil South* o *East US*).
+   - **Región:** Azure for Students solo deja crear recursos en algunas regiones; si no, falla con `RequestDisallowedByAzure`. Para ver cuáles, en Cloud Shell: `az policy assignment list --query "[].{nombre:displayName, regiones:parameters}" -o json`. El despliegue actual está en *North Central US* con `Standard_B2als_v2` (2 vCPU, 4 GB), porque `B2s` y `B2als_v2` no estaban disponibles en *Brazil South*.
    - **Autenticación:** clave pública SSH; descargá el archivo `.pem` que te ofrece.
    - **Puertos de entrada:** marcá **SSH (22), HTTP (80) y HTTPS (443)**. Ningún otro.
    - **Disco:** 30 GB o más.
@@ -45,6 +45,18 @@ El script pregunta el dominio, el mail del administrador del foro, la API key de
 - `CLUB_API_KEY` es la que entregó el Grupo 1 (la tiene Isabela). Si la dejás vacía, el perfil muestra que el Club no está disponible y los puntos quedan pendientes; se puede cargar después en el `.env` y reiniciar users-service.
 
 La primera vez tarda unos 10 minutos en compilar las imágenes. Al terminar, la app queda en `https://estudiario.<región>.cloudapp.azure.com`.
+
+Si la instalación se corta a mitad de camino (por ejemplo, falla `minio-init` y por eso no arrancan los foros, el gateway, el frontend ni Caddy, y la web rechaza la conexión en el puerto 443), alcanza con volver a levantar todo dentro de `~/ProyectoEstudiario`:
+
+```bash
+sudo docker compose -f docker-compose.yml -f deploy/azure/docker-compose.cloud.yml up -d --build
+```
+
+**Mudar la nube a otra VM conservando la clave del Grupo 4.** El script genera una clave nueva; para que el Grupo 4 siga usando la que ya tiene, reemplazá su hash en el `.env` (la clave no queda a la vista) y reiniciá los dos foros:
+
+```bash
+read -rsp "Clave del Grupo 4: " K && echo && H=$(printf '%s' "$K" | sha256sum | cut -d' ' -f1) && unset K && sed -i "s|agencia_de_viajes:[0-9a-f]*|agencia_de_viajes:$H|" .env && rm -f ~/clave-grupo4.txt && sudo docker compose -f docker-compose.yml -f deploy/azure/docker-compose.cloud.yml up -d forum-service forum-service-2
+```
 
 ## 3. Actualizar después de un merge a main
 
@@ -83,7 +95,7 @@ Lo mismo sirve para Grafana (`grafana:3000`, usuario y contraseña en `GRAFANA_A
 **Probar desde afuera** (desde cualquier compu, con la clave del Grupo 4 en `CLAVE`):
 
 ```bash
-URL=https://estudiario-ucc.chilecentral.cloudapp.azure.com
+URL=https://estudiario-ucc.northcentralus.cloudapp.azure.com
 curl -s -o /dev/null -w '%{http_code}
 ' $URL/health         # forum-service: 200
 curl -s -o /dev/null -w '%{http_code}
