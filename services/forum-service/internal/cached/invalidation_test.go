@@ -232,7 +232,7 @@ func TestEliminarReintentaLaInvalidacion(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := c.Get("forum:v1:summary:" + id); !errors.Is(err, cache.ErrCacheMiss) {
+	if _, err := c.Get("forum:v2:summary:" + id); !errors.Is(err, cache.ErrCacheMiss) {
 		t.Errorf("el detalle sigue en la caché: %v", err)
 	}
 }

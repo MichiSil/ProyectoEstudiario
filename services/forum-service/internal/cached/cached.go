@@ -25,17 +25,19 @@ import (
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/service"
 )
 
-// Vigencia de cada entrada (ADR-007, 4).
+// Vigencia de cada entrada (ADR-007, 4), si no se configura otra en el
+// Repository (CACHE_DETAIL_TTL y CACHE_LIST_TTL).
 const (
 	DetailTTL = 10 * time.Minute
 	ListTTL   = 60 * time.Second
 	GenTTL    = 24 * time.Hour
 )
 
-// Claves (ADR-007, 3). v1 es la versión del formato guardado: si cambia, se
-// pasa a v2 y las entradas viejas dejan de leerse solas.
+// Claves (ADR-007, 3). v2 es la versión del formato guardado: la v1 guardaba
+// el documento de MongoDB; la v2, sólo la vista que sale en las respuestas
+// (model.SummaryView). Las entradas v1 dejan de leerse solas.
 const (
-	prefix = "forum:v1:"
+	prefix = "forum:v2:"
 	genKey = prefix + "list:gen"
 	// maxKeyLen es el largo máximo de una clave de Memcached.
 	maxKeyLen = 250
@@ -53,9 +55,12 @@ const (
 	WriteIndex = "indexar"
 )
 
-// Repository envuelve al repositorio: el detalle se lee con cache-aside y las
-// escrituras que cambian lo que se ve en el foro invalidan la caché después de
-// que MongoDB las confirma (ADR-007, 4). El resto de los métodos pasa directo.
+// Repository envuelve al repositorio: el detalle que se muestra (Detail) se lee
+// con cache-aside y las escrituras que cambian lo que se ve en el foro
+// invalidan la caché después de que MongoDB las confirma (ADR-007, 4). El
+// resto de los métodos pasa directo, Get incluido: lo usan las operaciones que
+// deciden algo (descargar, calificar, moderar, eliminar) y siempre leen el
+// estado de MongoDB.
 type Repository struct {
 	service.Repository
 	Cache   cache.Cache
@@ -64,6 +69,23 @@ type Repository struct {
 	// DeleteRetries son las esperas antes de reintentar la invalidación de un
 	// resumen eliminado, si Memcached no respondió (ADR-007, 5).
 	DeleteRetries []time.Duration
+	// TTLDetail y TTLList son la vigencia del detalle y de las páginas del
+	// listado. Si son 0, DetailTTL y ListTTL.
+	TTLDetail, TTLList time.Duration
+}
+
+func (r *Repository) detailTTL() time.Duration {
+	if r.TTLDetail > 0 {
+		return r.TTLDetail
+	}
+	return DetailTTL
+}
+
+func (r *Repository) listTTL() time.Duration {
+	if r.TTLList > 0 {
+		return r.TTLList
+	}
+	return ListTTL
 }
 
 // DefaultDeleteRetries: hasta 3 reintentos en los segundos siguientes.
@@ -79,17 +101,19 @@ type Search struct {
 
 func detailKey(id string) string { return prefix + "summary:" + id }
 
-// Get devuelve el resumen. Sólo los aprobados se guardan en la caché: un
-// pendiente, rechazado o eliminado siempre se lee de MongoDB (ADR-007, 1).
-func (r *Repository) Get(ctx context.Context, id string) (model.Summary, error) {
+// Detail devuelve el resumen para mostrarlo (service.DetailReader). Sólo los
+// aprobados se guardan en la caché, y sólo su vista: un pendiente, rechazado
+// o eliminado siempre se lee de MongoDB (ADR-007, 1). En un acierto, el
+// Summary tiene sólo los datos de la vista.
+func (r *Repository) Detail(ctx context.Context, id string) (model.Summary, error) {
 	key := detailKey(id)
 	if !validKey(key) {
 		return r.Repository.Get(ctx, id)
 	}
-	var s model.Summary
-	hit, down := r.read(ctx, OpDetail, key, &s)
+	var v model.SummaryView
+	hit, down := r.read(ctx, OpDetail, key, &v)
 	if hit {
-		return s, nil
+		return v.Summary(), nil
 	}
 	s, err := r.Repository.Get(ctx, id)
 	if err != nil {
@@ -97,7 +121,7 @@ func (r *Repository) Get(ctx context.Context, id string) (model.Summary, error) 
 	}
 	// Si Memcached no respondió al leer, no se espera otro timeout para guardar.
 	if s.Status == model.StatusApproved && !down {
-		r.write(ctx, key, cacheable(s), DetailTTL)
+		r.write(ctx, key, model.ViewOf(s), r.detailTTL())
 	}
 	return s, nil
 }
@@ -164,25 +188,41 @@ func (s *Search) Search(ctx context.Context, q model.SearchQuery) (model.Page, e
 		return s.Next.Search(ctx, q)
 	}
 	key := listKey(gen, q)
-	var page model.Page
-	hit, down := r.read(ctx, OpList, key, &page)
+	var cached listPage
+	hit, down := r.read(ctx, OpList, key, &cached)
 	if hit {
-		return page, nil
+		return cached.page(), nil
 	}
 	page, err := s.Next.Search(ctx, q)
 	if err != nil || down {
 		return page, err
 	}
-	cp := page
-	cp.Items = make([]model.Summary, 0, len(page.Items))
+	cp := listPage{Items: make([]model.SummaryView, 0, len(page.Items)), Page: page.Page, Size: page.Size, Total: page.Total}
 	for _, it := range page.Items {
 		if it.Status != model.StatusApproved {
 			return page, nil // nunca se guarda una página con algo no aprobado
 		}
-		cp.Items = append(cp.Items, cacheable(it))
+		cp.Items = append(cp.Items, model.ViewOf(it))
 	}
-	r.write(ctx, key, cp, ListTTL)
+	r.write(ctx, key, cp, r.listTTL())
 	return page, nil
+}
+
+// listPage es lo que se guarda de una página del listado: las vistas de sus
+// resúmenes y la paginación.
+type listPage struct {
+	Items []model.SummaryView `json:"items"`
+	Page  int                 `json:"page"`
+	Size  int                 `json:"size"`
+	Total int                 `json:"total"`
+}
+
+func (p listPage) page() model.Page {
+	out := model.Page{Items: make([]model.Summary, 0, len(p.Items)), Page: p.Page, Size: p.Size, Total: p.Total}
+	for _, v := range p.Items {
+		out.Items = append(out.Items, v.Summary())
+	}
+	return out
 }
 
 // listKey arma forum:v1:list:{gen}:{subject}:{sort}:{page}:{size}. La materia
@@ -309,14 +349,6 @@ func (r *Repository) retryDelete(ctx context.Context, id string) {
 
 func (r *Repository) cacheError(ctx context.Context, op, action string, err error) {
 	r.Logger.WarnContext(ctx, "la caché no respondió: se sigue sin caché", "operation", op, "action", action, "error", err.Error())
-}
-
-// cacheable es la copia que se guarda: sin el outbox (no hace falta para leer)
-// ni el mail del autor (un dato personal que nunca sale en las respuestas).
-func cacheable(s model.Summary) model.Summary {
-	s.Outbox = nil
-	s.Author.Email = ""
-	return s
 }
 
 // validKey descarta claves que Memcached no acepta: largas, con espacios o
