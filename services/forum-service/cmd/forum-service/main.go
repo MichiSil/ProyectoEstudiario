@@ -151,7 +151,7 @@ func run(logger *slog.Logger) error {
 	if cachedRepo.TTLList, err = optionalDuration("CACHE_LIST_TTL"); err != nil {
 		return err
 	}
-	logger.Info("vigencia de la caché del foro", "detail", cachedRepo.TTLDetail.String(), "list", cachedRepo.TTLList.String())
+	logger.Info("vigencia de la caché del foro", "detail", cachedRepo.DetailTTLValue().String(), "list", cachedRepo.ListTTLValue().String())
 
 	// Búsqueda sobre Solr (ADR-006), con el indexador corriendo aparte. Sin
 	// SOLR_URL (por ejemplo, al probar sin Docker) se usa la de MongoDB.

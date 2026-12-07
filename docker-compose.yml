@@ -174,6 +174,9 @@ services:
       # Caché del listado y del detalle de aprobados (ADR-007): memcached, o none para medir sin caché.
       CACHE_PROVIDER: ${FORUM_CACHE_PROVIDER:-memcached}
       MEMCACHED_ADDR: memcached:11211
+      # Vigencia del detalle y del listado (ADR-007). Vacías: 5m y 60s.
+      CACHE_DETAIL_TTL: ${FORUM_CACHE_DETAIL_TTL:-}
+      CACHE_LIST_TTL: ${FORUM_CACHE_LIST_TTL:-}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8083/health"]
       interval: 10s

@@ -184,9 +184,10 @@ func TestCalificarReemplazaElPuntajeAnterior(t *testing.T) {
 }
 
 // Calificaciones simultáneas no se pisan (ADR-004, deuda del §8 de
-// ARCHITECTURE): 40 estudiantes califican a la vez, y 10 de ellos cambian su
+// ARCHITECTURE): 200 estudiantes califican a la vez, y 10 de ellos cambian su
 // puntaje también a la vez. Antes, cada uno recalculaba el promedio y lo
-// guardaba entero, y el último en guardar podía no incluir a los demás.
+// guardaba entero, y el último en guardar podía no incluir a los demás: con
+// el código anterior este test falló 1 de cada 20 corridas (ADR-007, act. 2026-12-07).
 func TestCalificacionesSimultaneasNoSePisan(t *testing.T) {
 	db := newDB(t)
 	repo, ctx := repository.New(db), context.Background()
@@ -194,7 +195,7 @@ func TestCalificacionesSimultaneasNoSePisan(t *testing.T) {
 	if err := repo.Create(ctx, s); err != nil {
 		t.Fatal(err)
 	}
-	const n = 40
+	const n = 200
 	var wg sync.WaitGroup
 	errs := make(chan error, 2*n)
 	for i := range n {

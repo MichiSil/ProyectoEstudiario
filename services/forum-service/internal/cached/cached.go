@@ -28,7 +28,7 @@ import (
 // Vigencia de cada entrada (ADR-007, 4), si no se configura otra en el
 // Repository (CACHE_DETAIL_TTL y CACHE_LIST_TTL).
 const (
-	DetailTTL = 10 * time.Minute
+	DetailTTL = 5 * time.Minute
 	ListTTL   = 60 * time.Second
 	GenTTL    = 24 * time.Hour
 )
@@ -74,14 +74,16 @@ type Repository struct {
 	TTLDetail, TTLList time.Duration
 }
 
-func (r *Repository) detailTTL() time.Duration {
+// DetailTTLValue es la vigencia del detalle que se usa.
+func (r *Repository) DetailTTLValue() time.Duration {
 	if r.TTLDetail > 0 {
 		return r.TTLDetail
 	}
 	return DetailTTL
 }
 
-func (r *Repository) listTTL() time.Duration {
+// ListTTLValue es la vigencia de las páginas del listado que se usa.
+func (r *Repository) ListTTLValue() time.Duration {
 	if r.TTLList > 0 {
 		return r.TTLList
 	}
@@ -121,7 +123,7 @@ func (r *Repository) Detail(ctx context.Context, id string) (model.Summary, erro
 	}
 	// Si Memcached no respondió al leer, no se espera otro timeout para guardar.
 	if s.Status == model.StatusApproved && !down {
-		r.write(ctx, key, model.ViewOf(s), r.detailTTL())
+		r.write(ctx, key, model.ViewOf(s), r.DetailTTLValue())
 	}
 	return s, nil
 }
@@ -204,7 +206,7 @@ func (s *Search) Search(ctx context.Context, q model.SearchQuery) (model.Page, e
 		}
 		cp.Items = append(cp.Items, model.ViewOf(it))
 	}
-	r.write(ctx, key, cp, r.listTTL())
+	r.write(ctx, key, cp, r.ListTTLValue())
 	return page, nil
 }
 
@@ -330,7 +332,7 @@ func (r *Repository) invalidateList(ctx context.Context, write string) {
 
 // retryDelete reintenta borrar el detalle de un resumen eliminado. Si igual
 // falla, queda un ERROR con el id: el detalle puede seguir en la caché hasta
-// 10 min, pero el PDF no se entrega porque la descarga verifica el estado en
+// 5 min, pero el PDF no se entrega porque la descarga verifica el estado en
 // MongoDB (ADR-007, 5).
 func (r *Repository) retryDelete(ctx context.Context, id string) {
 	waits := r.DeleteRetries
