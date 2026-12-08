@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -179,6 +180,79 @@ func TestCalificarReemplazaElPuntajeAnterior(t *testing.T) {
 	got, _ := repo.Get(ctx, s.ID)
 	if got.Rating != r {
 		t.Errorf("el resumen guardó %+v, se esperaba %+v", got.Rating, r)
+	}
+}
+
+// Calificaciones simultáneas no se pisan (ADR-004, deuda del §8 de
+// ARCHITECTURE): 200 estudiantes califican a la vez, y 10 de ellos cambian su
+// puntaje también a la vez. Antes, cada uno recalculaba el promedio y lo
+// guardaba entero, y el último en guardar podía no incluir a los demás: con
+// el código anterior este test falló 1 de cada 20 corridas (ADR-007, act. 2026-12-07).
+func TestCalificacionesSimultaneasNoSePisan(t *testing.T) {
+	db := newDB(t)
+	repo, ctx := repository.New(db), context.Background()
+	s := newSummary("rating-" + newID())
+	if err := repo.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	const n = 200
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*n)
+	for i := range n {
+		wg.Go(func() {
+			if _, err := repo.Rate(ctx, s.ID, "u"+strconv.Itoa(i), 1+i%5, time.Now()); err != nil {
+				errs <- err
+			}
+		})
+	}
+	wg.Wait()
+	// Los 10 primeros pasan a 5, todos a la vez (RN-30).
+	for i := range 10 {
+		wg.Go(func() {
+			if _, err := repo.Rate(ctx, s.ID, "u"+strconv.Itoa(i), 5, time.Now()); err != nil {
+				errs <- err
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	want := 0
+	for i := range n {
+		if i < 10 {
+			want += 5
+		} else {
+			want += 1 + i%5
+		}
+	}
+	got, err := repo.Get(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Rating.Count != n || got.Rating.Sum != want || got.Rating.Average != float64(want)/n {
+		t.Errorf("rating = %+v, se esperaba count %d, suma %d, promedio %.3f", got.Rating, n, want, float64(want)/n)
+	}
+}
+
+// Un resumen calificado antes de guardar rating.sum la calcula del promedio y
+// la cantidad la primera vez que se lo califica.
+func TestCalificarUnResumenSinSuma(t *testing.T) {
+	db := newDB(t)
+	repo, ctx := repository.New(db), context.Background()
+	s := newSummary("rating-" + newID())
+	s.Rating = model.Rating{Average: 4.5, Count: 2} // como lo dejaba la versión anterior
+	if err := repo.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	r, err := repo.Rate(ctx, s.ID, "carla", 3, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Count != 3 || r.Sum != 12 || r.Average != 4 {
+		t.Errorf("rating = %+v, se esperaba count 3, suma 12, promedio 4", r)
 	}
 }
 

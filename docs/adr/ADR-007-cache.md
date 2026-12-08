@@ -1,6 +1,6 @@
 # ADR-007: Caché
 
-- **Estado:** Aceptada (implementada y medida el 2026-10-30, con los cambios de la sección *Actualización*)
+- **Estado:** Aceptada (implementada y medida el 2026-10-30; revisada y medida de nuevo el 2026-12-07, ver las secciones *Actualización*)
 - **Fecha:** 2026-10-19
 - **Decisión del enunciado:** D7
 - **Reemplaza a:** —
@@ -222,3 +222,98 @@ Se cumple lo esperado (punto 6): aciertos por encima del 80 %, p95 menor y mucha
 | `docker compose stop memcached` | El foro responde sin errores, con más latencia; en los logs aparecen los errores de la caché |
 | Memcached vuelve | La caché se vuelve a llenar sola, sin reiniciar forum-service |
 | Tests | Unitarios del envoltorio (aciertos, sólo aprobados, invalidación, eliminado que no se sigue viendo, caché caída y colgada, reintento al eliminar) y de integración contra Memcached real |
+
+## Actualización (2026-12-07): qué se guarda, vigencia con datos y promedio atómico
+
+En la defensa se cuestionaron tres cosas: **por qué se guardaba el documento entero**, **de dónde salían los 10 minutos** del detalle y por qué está hecha así la caché. Esta sección responde cada una, con mediciones nuevas.
+
+### 1. Se guarda sólo lo que se muestra
+
+**Antes:** el detalle y cada ítem del listado se guardaban como el documento de MongoDB, quitándole sólo el outbox y el mail. Quedaban en Memcached el id de usuario del autor, la clave del PDF en MinIO, las claves normalizadas, quién moderó y cuándo, etc. Además, el detalle cacheado se usaba también para **decidir**: la descarga del PDF y la calificación (¿es el autor?) leían de la caché. Eso contradecía el punto 5 de este ADR ("la descarga siempre verifica el estado en MongoDB").
+
+**Ahora:**
+
+- La caché guarda una **vista** (`model.SummaryView`) con exactamente los campos de la respuesta (`documentDTO`): título, descripción, materia, etiquetas, estado, origen, nombre del autor, promedio y cantidad de calificaciones, tipo y tamaño del PDF, fechas. Los dos campos de autor que se agregan (`authorExternalId`, `authorConsumer`) son los que `/v1` necesita para mostrarle el id externo sólo a la API key que registró el documento (ADR-014).
+- **La caché sólo sirve para mostrar.** Descargar, calificar, moderar y eliminar leen siempre de MongoDB (`Repository.Get` ya no pasa por la caché; el detalle que se muestra pasa por `Repository.Detail`). Así ningún permiso se decide con un dato que puede tener minutos de atraso.
+- Las claves pasan de `forum:v1:` a **`forum:v2:`**: cambió el formato guardado, así que las entradas viejas dejan de leerse solas (punto 3).
+
+**Por qué en el repositorio y no el JSON HTTP:** el envoltorio sigue en la capa del repositorio (ADR-002), así el service no sabe si la respuesta vino de la caché y se puede apagar con la caché nula para medir. Lo que cambió es *qué* guarda: la vista tiene los mismos campos que la respuesta, y un test verifica que el detalle armado desde la caché es igual al armado desde MongoDB.
+
+| Entrada | Antes (v1) | Ahora (v2) | Cambio |
+|---|---|---|---|
+| Detalle de un resumen | 831 B | **414 B** | − 50 % |
+| Página del listado (20 resúmenes, la más grande) | 14.853 B | **7.014 B** | − 53 % |
+
+### 2. Por qué cache-aside, por qué Memcached y por qué se invalida en esas escrituras
+
+- **Cache-aside** (leer de la caché; si no está, leer de MongoDB y guardar): la caché nunca es fuente de verdad y, si se cae, el foro sigue leyendo de MongoDB sin errores. Las alternativas (*write-through*, guardar en la caché en cada escritura) acoplan las escrituras a Memcached: una escritura fallaría o quedaría a medias si Memcached no responde, y se guardarían en la caché resúmenes que nadie lee.
+- **Memcached** y no una caché en memoria: forum-service corre en **dos instancias** (ADR-012). Con una caché local, una invalidación hecha por una instancia no le llega a la otra, y un estudiante vería un resumen eliminado según qué instancia lo atienda. Memcached es compartido, es la caché trabajada en clase, y no necesitamos las estructuras ni la persistencia de Redis.
+- **Se invalida al aprobar, eliminar y calificar** porque son las únicas escrituras que cambian algo que se ve en el detalle o en el listado de aprobados:
+  - *Aprobar:* un resumen nuevo tiene que aparecer en el listado → nueva generación del listado (el detalle de un pendiente nunca está en la caché).
+  - *Eliminar:* tiene que dejar de verse ya (RN-24, RN-26) → se borra el detalle (con reintentos) y nueva generación del listado.
+  - *Calificar:* cambia el promedio que muestra el detalle → se borra el detalle. El listado no se invalida (actualización del 2026-10-30): su orden sale de Solr y el promedio de la tarjeta se pone al día en ≤ 60 s.
+  - *Rechazar* y *publicar* no tocan nada que esté en la caché: un pendiente o rechazado nunca se guarda.
+
+### 3. Vigencia (TTL) justificada con datos
+
+La vigencia ahora se configura sin recompilar (`FORUM_CACHE_DETAIL_TTL` y `FORUM_CACHE_LIST_TTL` en el `.env`), y se midió la misma carga con dos valores:
+
+| Medición (misma carga, 50 usuarios, caché vacía al empezar) | Detalle 10 min / listado 60 s | Detalle 1 min / listado 15 s |
+|---|---|---|
+| Aciertos del detalle | 90,6 % | 90,6 % |
+| Aciertos del listado | 91,0 % | 91,5 % |
+| p95 detalle / listado | 95 ms / 181 ms | 100 ms / 190 ms |
+| Entradas del listado en Memcached al terminar | 726 | 105 |
+
+**Lo que muestra:** con esta carga (unos 800 pedidos por segundo), los fallos **no los causa el vencimiento sino las invalidaciones**: cada calificación borra un detalle y cada aprobación cambia la generación del listado. Con tanto tráfico, cualquier entrada se vuelve a pedir mucho antes de vencer. O sea: **la correctitud no depende del TTL** (los cambios se ven por la invalidación explícita) y el TTL es sólo la red de seguridad si una invalidación falla.
+
+**Con el tráfico real el TTL sí importa.** El ADR-013 estima unas pocas lecturas del foro por segundo en el pico, no 800. Para una entrada que se pide λ veces por segundo, sin invalidaciones, el porcentaje de aciertos es aproximadamente λT / (1 + λT) (en cada ventana de T segundos, el primer pedido falla y los demás aciertan):
+
+| Resumen | Pedidos por segundo (λ) | TTL 1 min | TTL 5 min | TTL 10 min |
+|---|---|---|---|---|
+| De los más vistos | 0,25 | 94 % | 99 % | 99 % |
+| De los menos vistos | 0,02 | 55 % | 86 % | 92 % |
+
+**Decisión:**
+
+- **Detalle: de 10 a 5 minutos.** Si una invalidación falla, el dato viejo dura la mitad, y los resúmenes menos vistos pierden unos 6 puntos de aciertos (92 % → 86 %); los más vistos, nada. Un detalle viejo sólo puede mostrar un promedio desactualizado: eliminar se reintenta y deja un `ERROR` si no puede, y descargar y calificar leen de MongoDB (punto 1).
+- **Listado: queda en 60 s.** Es el plazo de RN-26: si falla la invalidación al eliminar, el resumen deja de verse en el listado en 1 minuto como máximo. Bajarlo a 15 s no mejoró nada medible con carga alta y con tráfico real bajaría los aciertos de las páginas por materia, que se piden menos.
+
+### 4. Promedio de calificaciones atómico (deuda del ADR-004 y del §8 de ARCHITECTURE)
+
+**Antes:** calificar guardaba el puntaje, **leía todas** las calificaciones del resumen para calcular el promedio y **escribía** el promedio entero. Si dos estudiantes calificaban a la vez, el que escribía último podía haber leído antes que se guardara la calificación del otro, y el promedio quedaba sin ella hasta la siguiente calificación.
+
+**Ahora,** en dos operaciones atómicas sobre un documento cada una:
+
+1. Se guarda el puntaje del estudiante **y se lee el anterior** en la misma operación (`findOneAndUpdate` con *upsert*, devolviendo el documento anterior).
+2. Se suma la diferencia al resumen en **una sola actualización** (con *pipeline*): `rating.sum += puntaje − anterior`, `rating.count += 1` si es la primera vez, y `rating.average = sum / count` en esa misma actualización.
+
+Dos calificaciones simultáneas suman cada una lo suyo y no se pisan. Los resúmenes calificados antes de este cambio no tienen `rating.sum`: se calcula del promedio y la cantidad la primera vez que se los califica.
+
+**Medido:** un test de integración lanza **200 calificaciones simultáneas** y después 10 cambios de puntaje simultáneos, y verifica cantidad, suma y promedio exactos. Con el código anterior falló **1 de cada 20 corridas** (promedio 3,08 en vez de 3,10); con el nuevo pasó **20 de 20**.
+
+**Límite que queda:** las dos operaciones no están en una transacción. Si forum-service se cae justo entre las dos, la calificación queda guardada pero el promedio no la incluye. Se acepta: hace falta que se caiga en esos milisegundos, la calificación no se pierde y el promedio se puede recalcular desde `ratings`.
+
+### 5. Medición antes y después
+
+`tests/load/forum-read.js`, la misma carga de la actualización anterior (50 usuarios virtuales, 55 % listado, 42 % detalle, 3 % calificar, algunas aprobaciones), sobre el sistema completo en una notebook, con Memcached vacío al empezar cada corrida. Detalle en [`tests/load/RESULTADOS.md`](../../tests/load/RESULTADOS.md).
+
+| Métrica | Antes (`main`, v1) | Después (v2) |
+|---|---|---|
+| Pedidos por segundo | 756 | **819** |
+| Detalle: p50 / p95 | 23 ms / 100 ms | **22 ms / 95 ms** |
+| Listado: p50 / p95 | 38 ms / 198 ms | **35 ms / 181 ms** |
+| Aciertos (detalle / listado) | 90,3 % / 91,3 % | **90,6 % / 91,0 %** |
+| Tamaño del detalle en Memcached | 831 B | **414 B** |
+| Lecturas de MongoDB por pedido | 0,09 | 0,12 |
+| Errores | 0 % | 0 % |
+
+- **Aciertos iguales, la mitad de memoria por entrada** y latencia igual o un poco mejor (hay menos JSON para codificar y decodificar en cada acierto). Con la misma memoria de Memcached (64 MB) entran el doble de resúmenes.
+- **Las lecturas de MongoDB suben un poco a propósito:** calificar ahora lee el resumen de MongoDB y no de la caché (3 % de los pedidos), porque tiene que saber quién es el autor (RN-29). Es el precio de no decidir nada con datos de la caché.
+
+### Cómo explicarlo en la defensa
+
+1. **Qué se cachea:** sólo lo que se muestra del detalle y de las páginas del listado de aprobados, no el documento. Lo que decide (descargar, calificar, moderar, eliminar) siempre lee de MongoDB.
+2. **Por qué así:** el listado y el detalle se leen cientos de veces más de lo que cambian; con caché, 9 de cada 10 lecturas no van a MongoDB (y en la medición sin caché del 2026-10-30, el throughput era 3,5 veces menor).
+3. **Cómo se mantiene al día:** invalidación explícita después de aprobar, eliminar y calificar; el TTL es la red de seguridad. Lo mostramos midiendo: con TTL de 1 minuto o de 10, los aciertos son los mismos.
+4. **Por qué 5 min y 60 s:** 60 s es el plazo de RN-26 para un eliminado; 5 min acota el promedio viejo si falla una invalidación sin perder aciertos en los resúmenes más vistos (tabla del punto 3).

@@ -141,6 +141,45 @@ docker run ... (igual que arriba)
 docker compose logs --since 5m forum-service | grep '"caché del foro"'
 ```
 
+## 2026-12-07: la caché guarda sólo la vista (ADR-007, actualización del 2026-12-07)
+
+### Entorno
+
+El mismo `forum-read.js` y el mismo `docker compose` completo de la medición del 2026-10-30, en la notebook. Tres corridas seguidas sobre los mismos datos (40 resúmenes aprobados reusados), cada una con Memcached reiniciado y forum-service recreado, sin otra carga en la máquina:
+
+1. **Antes:** el código de `main` (la caché guarda el documento, claves `forum:v1`), detalle 10 min y listado 60 s.
+2. **Después:** la caché guarda `model.SummaryView` (claves `forum:v2`), con los mismos TTL.
+3. **TTL cortos:** igual que 2, con `FORUM_CACHE_DETAIL_TTL=1m` y `FORUM_CACHE_LIST_TTL=15s`.
+
+Las lecturas de MongoDB son la diferencia de `opcounters.query + getmore`. Los aciertos son la suma de los resúmenes por minuto de los logs (`"caché del foro"`). El tamaño de las entradas sale de `lru_crawler metadump all` de Memcached al terminar cada corrida.
+
+### Resultados
+
+| Métrica | 1. Antes | 2. Después | 3. TTL cortos |
+|---|---|---|---|
+| Pedidos | 103.071 | 111.525 | 104.232 |
+| Pedidos por segundo | 756 | 819 | 763 |
+| Detalle: p50 / p95 | 23 ms / 100 ms | 22 ms / 95 ms | 24 ms / 100 ms |
+| Listado: p50 / p95 | 38 ms / 198 ms | 35 ms / 181 ms | 37 ms / 190 ms |
+| Aciertos del detalle | 90,3 % | 90,6 % | 90,6 % |
+| Aciertos del listado | 91,3 % | 91,0 % | 91,5 % |
+| Errores de Memcached (timeouts, listado) | 93 | 82 | 72 |
+| Lecturas de MongoDB por pedido | 0,09 | 0,12 | 0,12 |
+| Tamaño del detalle (promedio) | 831 B | 414 B | 421 B |
+| Tamaño de una página del listado (promedio / máximo) | 6.198 B / 14.853 B | 4.925 B / 7.014 B | 6.258 B / 7.000 B |
+| Errores HTTP | 0 % | 0 % | 0 % |
+
+### Conclusiones
+
+- **La vista ocupa la mitad** (detalle − 50 %, página más grande − 53 %) con los mismos aciertos y la misma latencia. El promedio de las páginas varía entre corridas porque depende de cuántas páginas parciales (por materia, página 2) quedaron guardadas al terminar.
+- **Las lecturas de MongoDB suben de 0,09 a 0,12 por pedido** porque calificar ahora lee el resumen de MongoDB (necesita el autor, RN-29) en vez de la caché.
+- **El TTL no cambia los aciertos con esta carga:** los fallos los causan las invalidaciones (cada calificación y cada aprobación), no el vencimiento. El análisis de qué TTL usar con el tráfico real está en el ADR-007 (actualización del 2026-12-07, punto 3).
+- Una corrida intermedia del "después", hecha mientras se compilaban otros servicios en la misma máquina, dio 305 pedidos por segundo y se descartó: la CPU compartida invalida la comparación.
+
+### Promedio de calificaciones
+
+Test de integración `TestCalificacionesSimultaneasNoSePisan` con 200 calificaciones simultáneas, corrido 20 veces seguidas (`go test -count=20`): con el código anterior falló **1 de 20** (promedio 3,08 en vez de 3,10); con el actual pasó **20 de 20**.
+
 ## 2026-11-10: sistema completo por el api-gateway
 
 ### Entorno

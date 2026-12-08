@@ -296,10 +296,33 @@ func fileName(uploaded, title string) string {
 
 // ---------- Lectura ----------
 
-// Get devuelve un resumen si el viewer lo puede ver; si no, ErrNotFound (no se
-// revela que existe).
+// DetailReader lee un resumen sólo para mostrarlo: puede devolverlo desde la
+// caché, con los datos de la respuesta y nada más (ADR-007). Si el Repository
+// lo implementa, Get lo usa; si no, lee de Repo.Get.
+type DetailReader interface {
+	Detail(ctx context.Context, id string) (model.Summary, error)
+}
+
+// Get devuelve un resumen para mostrarlo, si el viewer lo puede ver; si no,
+// ErrNotFound (no se revela que existe). Puede venir de la caché: no sirve
+// para decidir permisos sobre el autor ni para abrir el PDF (ver load).
 func (s *Service) Get(ctx context.Context, v Viewer, id string) (model.Summary, error) {
+	read := s.Repo.Get
+	if d, ok := s.Repo.(DetailReader); ok {
+		read = d.Detail
+	}
+	doc, err := read(ctx, id)
+	return visible(v, doc, err)
+}
+
+// load es Get pero siempre leído de MongoDB: lo usan las operaciones que
+// deciden algo con el documento (descargar, calificar).
+func (s *Service) load(ctx context.Context, v Viewer, id string) (model.Summary, error) {
 	doc, err := s.Repo.Get(ctx, id)
+	return visible(v, doc, err)
+}
+
+func visible(v Viewer, doc model.Summary, err error) (model.Summary, error) {
 	if err != nil {
 		return model.Summary{}, err
 	}
@@ -310,9 +333,10 @@ func (s *Service) Get(ctx context.Context, v Viewer, id string) (model.Summary, 
 }
 
 // Download abre el PDF de un resumen, con la misma visibilidad que el detalle.
-// La descarga pasa siempre por forum-service (ADR-003, ADR-014).
+// La descarga pasa siempre por forum-service y verifica el estado en MongoDB
+// (ADR-003, ADR-007, ADR-014).
 func (s *Service) Download(ctx context.Context, v Viewer, id string) (model.Summary, io.ReadCloser, error) {
-	doc, err := s.Get(ctx, v, id)
+	doc, err := s.load(ctx, v, id)
 	if err != nil {
 		return model.Summary{}, nil, err
 	}
