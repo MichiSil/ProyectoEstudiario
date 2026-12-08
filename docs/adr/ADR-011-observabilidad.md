@@ -320,4 +320,4 @@ users-service consume dos colas, cada una con su DLQ ([ADR-005](ADR-005-comunica
 
 Capturas: [mensaje publicado](../observabilidad/16-dlq-users-mensaje-publicado.jpg), [alerta disparada en Prometheus](../observabilidad/17-dlq-users-alerta-firing.jpg) y [paneles en Grafana](../observabilidad/18-dlq-users-grafana.jpg).
 
-**Pendiente.** En la misma prueba, `IndexadorEnLaDLQ` no se disparó aunque el evento llegó a `forum.search-indexer.dlq`: `forum_search_index_events_total` no arranca en 0, y su serie `dlq` apareció directamente en 1, que `increase()` no cuenta como aumento. Se corrige aparte.
+**Corregido en el mismo día.** En la misma prueba, `IndexadorEnLaDLQ` no se disparó aunque el evento llegó a `forum.search-indexer.dlq`: `forum_search_index_events_total` no arrancaba en 0, y su serie `dlq` apareció directamente en 1, que `increase()` no cuenta como aumento. Desde [#83](https://github.com/MichiSil/ProyectoEstudiario/pull/83) sus cuatro resultados arrancan en 0, con test y casos de promtool para la alerta.
