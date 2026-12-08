@@ -25,6 +25,22 @@ var (
 	}, []string{"result"})
 )
 
+// Resultados de forum_search_index_events_total.
+const (
+	ResultIndexed = "indexed"
+	ResultRemoved = "removed"
+	ResultRetry   = "retry"
+	ResultDLQ     = "dlq"
+)
+
+// Todos los resultados arrancan en 0: si la serie dlq aparece directamente en
+// 1, increase() no lo cuenta como aumento e IndexadorEnLaDLQ no salta (ADR-011).
+func init() {
+	for _, r := range []string{ResultIndexed, ResultRemoved, ResultRetry, ResultDLQ} {
+		indexEvents.WithLabelValues(r)
+	}
+}
+
 // Indexer pone en Solr el estado actual de un resumen (search.Indexer).
 type Indexer interface {
 	Index(ctx context.Context, summaryID string) (search.Result, error)
@@ -85,9 +101,9 @@ func (h *SearchIndex) Handle(ctx context.Context, msg Message) Decision {
 	}
 	lag := h.now().Sub(ev.OccurredAt)
 	indexLag.Set(max(lag, 0).Seconds())
-	name := "indexed"
+	name := ResultIndexed
 	if result == search.Removed {
-		name = "removed"
+		name = ResultRemoved
 	}
 	indexEvents.WithLabelValues(name).Inc()
 	// lagMs sirve para medir RN-26: un aprobado aparece en menos de 1 minuto.
@@ -98,9 +114,9 @@ func (h *SearchIndex) Handle(ctx context.Context, msg Message) Decision {
 func (h *SearchIndex) count(d Decision) Decision {
 	switch d.Action {
 	case Retry:
-		indexEvents.WithLabelValues("retry").Inc()
+		indexEvents.WithLabelValues(ResultRetry).Inc()
 	case DeadLetter:
-		indexEvents.WithLabelValues("dlq").Inc()
+		indexEvents.WithLabelValues(ResultDLQ).Inc()
 	}
 	return d
 }
