@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/sony/gobreaker/v2"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/MichiSil/ProyectoEstudiario/services/planner-service/internal/app"
 	"github.com/MichiSil/ProyectoEstudiario/services/planner-service/internal/correlation"
@@ -60,14 +62,17 @@ func (f *Fallback) Generate(ctx context.Context, in app.ProposalInput) (app.Prop
 	p, err := f.breaker.Execute(func() (app.Proposal, error) {
 		return f.primary.Generate(ctx, in)
 	})
+	span := trace.SpanFromContext(ctx)
 	if err == nil {
+		span.SetAttributes(attribute.String("plan.generado_por", string(domain.GeneratedByAI)))
 		return p, nil
 	}
 
+	reason := failureReason(err)
 	f.log.LogAttrs(ctx, slog.LevelWarn, "la IA no pudo armar la propuesta; se usa el motor de reglas",
 		slog.String("correlationId", correlation.ID(ctx)),
 		slog.String("examId", in.Exam.ID),
-		slog.String("reason", failureReason(err)),
+		slog.String("reason", reason),
 		slog.String("error", err.Error()),
 		slog.String("breakerState", f.breaker.State().String()),
 		slog.Int64("elapsedMs", time.Since(started).Milliseconds()),
@@ -78,6 +83,11 @@ func (f *Fallback) Generate(ctx context.Context, in app.ProposalInput) (app.Prop
 		return app.Proposal{}, err
 	}
 	p.GeneratedBy = domain.GeneratedByRules
+	// En el span del pedido queda quién armó el plan y por qué no fue la IA.
+	span.SetAttributes(
+		attribute.String("plan.generado_por", string(domain.GeneratedByRules)),
+		attribute.String("ia.motivo_falla", reason),
+	)
 	p.Warnings = append(p.Warnings, app.WarningAIFallback)
 	return p, nil
 }

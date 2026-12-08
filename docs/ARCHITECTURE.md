@@ -227,7 +227,13 @@ flowchart LR
 ## 7. Observabilidad
 
 - **Logs** en JSON con `correlationId`, `traceId`, servicio e instancia en todos los servicios: un pedido se sigue en los logs de todos los servicios con un solo id.
-- **Trazas** distribuidas con OpenTelemetry en Jaeger, desde el api-gateway hasta la base, el proveedor de IA y el Club de Beneficios.
+- **Trazas** distribuidas con OpenTelemetry en Jaeger (W3C `traceparent`). Lo que se ve hoy en una traza:
+  - el pedido en el api-gateway, su llamada al servicio y el pedido en el servicio (api-gateway, users-service, planner-service y las dos instancias de forum-service);
+  - la llamada al proveedor de IA desde planner-service (span `ia POST <host>`, con el modelo; si la IA falla, el span queda con error y el del pedido dice que el plan salió por reglas);
+  - la llamada al Club de Beneficios desde users-service;
+  - de la base, sólo la confirmación del plan (`postgres.confirm_plan`). El resto de las consultas a PostgreSQL, MongoDB, Solr, Memcached y MinIO no tiene span propio: su tiempo queda dentro del span del pedido.
+
+  **Pendiente:** notification-service no tiene trazas, y la traza no pasa por RabbitMQ (los eventos no llevan `traceparent`), así que lo que pasa después de publicar un evento no se ve en la misma traza. Se sigue por el `correlationId` de los logs.
 - **Métricas, tablero y alertas:** la estrategia, el objetivo de servicio y los criterios de alerta están en el [ADR-011](adr/ADR-011-observabilidad.md).
 
 ## 8. Limitaciones conocidas y deuda técnica

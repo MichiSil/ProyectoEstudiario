@@ -20,6 +20,10 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/MichiSil/ProyectoEstudiario/services/planner-service/internal/app"
 	"github.com/MichiSil/ProyectoEstudiario/services/planner-service/internal/correlation"
 	"github.com/MichiSil/ProyectoEstudiario/services/planner-service/internal/domain"
@@ -52,12 +56,23 @@ var _ app.PlanGenerator = (*Client)(nil)
 
 // NewClient crea el cliente. El timeout de cada llamada lo maneja Generate
 // con el contexto, por eso el http.Client no tiene uno propio.
+//
+// Cada llamada al proveedor es un span hijo del pedido que la originó
+// (ADR-011): otelhttp.NewTransport crea el span y agrega el encabezado
+// traceparent. El span lleva el modelo, pero nunca la API key ni el prompt
+// (otelhttp no registra los encabezados ni el cuerpo).
 func NewClient(cfg Config) *Client {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
-	return &Client{cfg: cfg, http: &http.Client{}}
+	transport := otelhttp.NewTransport(http.DefaultTransport,
+		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			return "ia " + r.Method + " " + r.URL.Host
+		}),
+		otelhttp.WithSpanOptions(trace.WithAttributes(attribute.String("ia.model", cfg.Model))),
+	)
+	return &Client{cfg: cfg, http: &http.Client{Transport: transport}}
 }
 
 // Generate pide la propuesta a la IA dentro del presupuesto total (8 s por
