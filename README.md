@@ -23,7 +23,7 @@ Combina dos partes:
 | Rol | Qué puede hacer |
 |---|---|
 | **Estudiante** | Gestionar sus materias, calendario, disponibilidad y plan de estudio; subir resúmenes al foro; calificar resúmenes publicados |
-| **Administrador** | Moderar el foro: aprobar, rechazar o eliminar publicaciones |
+| **Administrador** | Moderar el foro: aprobar, rechazar o eliminar publicaciones. Ver el estado de los servicios (pantalla *Estado del sistema*) |
 
 ### Organización del estudio
 
@@ -651,6 +651,8 @@ docker compose logs api-gateway planner-service | grep prueba-1
 
 Cada servicio expone sus métricas de Prometheus en `GET /metrics`, en el **puerto 9100 de la red interna de Docker**: no se publica, no pasa por el api-gateway y en la nube no se puede llegar desde afuera. Prometheus las lee cada 5 s, las dos instancias de forum-service por separado, y Grafana arma el tablero. Qué se mide y por qué está en el [ADR-011](docs/adr/ADR-011-observabilidad.md#actualización-2026-11-09).
 
+**En la app:** un administrador ve el estado de cada servicio en **Estado del sistema** (barra lateral, o *Ajustes* en el celular; ruta `/admin/estado`): si funciona, cuánto tarda y si cada instancia del foro está en la rotación. Se actualiza cada 15 s y tiene el botón **Abrir Grafana** para lo histórico. Usa el endpoint de la sección [Estado del sistema](#estado-del-sistema-administrador).
+
 **Grafana:** abrí http://localhost:3000 y entrá con `GRAFANA_ADMIN_USER` y `GRAFANA_ADMIN_PASSWORD` del `.env` (en local, `admin` / `grafana-local`). La página de inicio es el tablero **Estudiario: estado general**: tráfico, errores y latencia p95 por servicio; pedidos por instancia del foro e instancias en la rotación; aciertos de la caché; outbox e índice de Solr; mensajes y DLQ; Club de Beneficios; propuestas y confirmaciones del plan, y las alertas disparadas. El datasource y el tablero se cargan solos desde [`deploy/grafana`](deploy/grafana): para cambiar el tablero se edita `deploy/grafana/dashboards/estudiario.json` (los cambios en la interfaz no se guardan).
 
 **Prometheus:** http://localhost:9090. En *Status > Targets* se ve si cada servicio entrega sus métricas y en *Alerts*, el estado de cada alerta. Las alertas están en [`deploy/prometheus/alerts.yml`](deploy/prometheus/alerts.yml) y también se ven en Grafana (*Alerting > Alert rules*):
@@ -770,8 +772,9 @@ El sistema se despliega en una máquina virtual de Azure con el mismo `docker co
 | Capacidad para el Grupo 4 (con API key) | https://estudiario-ucc.northcentralus.cloudapp.azure.com/v1 |
 | PDF públicos de la agencia (sin login) | https://estudiario-ucc.northcentralus.cloudapp.azure.com/v1/public/documents/{id}/file |
 | Estado de forum-service | https://estudiario-ucc.northcentralus.cloudapp.azure.com/health |
+| Grafana (con login: `GRAFANA_ADMIN_*` del `.env` de la VM) | https://estudiario-ucc.northcentralus.cloudapp.azure.com/grafana/ |
 
-Grafana, Prometheus, Jaeger y los paneles de las bases no se publican: se ven por un túnel SSH ([cómo](deploy/azure/README.md#operación)). En la nube los mails no salen a internet: los recibe Mailpit, igual que en local ([limitaciones](deploy/azure/README.md#limitaciones-conocidas)).
+Grafana se publica en `/grafana/`, con su login, y es el link *Abrir Grafana* de la pantalla Estado del sistema. Prometheus, Jaeger, RabbitMQ y los paneles de las bases no se publican: se ven por un túnel SSH ([cómo](deploy/azure/README.md#operación)). En la nube los mails no salen a internet: los recibe Mailpit, igual que en local ([limitaciones](deploy/azure/README.md#limitaciones-conocidas)).
 
 **Último despliegue: 10/11/2026**, con `main` hasta el PR #55 (`070e5b5`). Todos los contenedores quedaron `healthy` y el `.env` de la VM tiene todas las variables de `.env.example`, con contraseñas propias de la nube. Lo que se probó desde afuera, desde una compu cualquiera, ese mismo día:
 
@@ -786,6 +789,7 @@ Grafana, Prometheus, Jaeger y los paneles de las bases no se publican: se ven po
 | PDF de un resumen de un estudiante por la ruta pública | ✅ `404` |
 | `GET /health` | ✅ `200`, responde forum-service |
 | `/metrics`, Grafana (`:3000`), Prometheus (`:9090`) y el puerto de métricas (`:9100`) desde afuera | ✅ No abren: `/metrics` devuelve la app y los puertos no responden |
+| `/grafana/` sin sesión | Redirige al login de Grafana; sin usuario y contraseña no se ve nada |
 | Club de Beneficios caído en la nube | ✅ Ver la acción 7 del [POSTMORTEM](docs/POSTMORTEM.md#acciones) |
 
 **Integración con otros grupos** (asignada por la cátedra):

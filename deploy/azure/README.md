@@ -76,7 +76,9 @@ $C logs -f planner-service   # logs de un servicio
 $C restart planner-service   # reiniciar uno (por ejemplo, después de cambiar el .env)
 ```
 
-**Paneles internos.** Jaeger, la consola de MinIO y Solr no se publican en internet. Para ver uno (por ejemplo Jaeger) desde tu compu:
+**Estado del sistema y Grafana.** El admin del foro ve el estado de cada servicio en la app, en **Estado del sistema** (`https://<dominio>/admin/estado`). Su botón *Abrir Grafana* lleva a `https://<dominio>/grafana/`, que Caddy publica con HTTPS; Grafana pide su propio usuario y contraseña, los de `GRAFANA_ADMIN_USER` y `GRAFANA_ADMIN_PASSWORD` del `.env` de la VM (los genera `setup.sh`). Para verlos: `grep '^GRAFANA_ADMIN' ~/ProyectoEstudiario/.env` (la contraseña aparece en pantalla: no la pegues en chats ni en el repo).
+
+**Paneles internos.** Jaeger, Prometheus, la consola de MinIO y Solr no se publican en internet. Para ver uno (por ejemplo Jaeger) desde tu compu:
 
 ```bash
 # 1. En la VM: exponer Jaeger sólo en la propia VM (127.0.0.1), mientras haga falta
@@ -90,7 +92,7 @@ ssh -i ruta/a/tu-clave.pem -L 16686:localhost:16686 azureuser@estudiario.<regió
 sudo docker stop tunel-jaeger
 ```
 
-Lo mismo sirve para Grafana (`grafana:3000`, usuario y contraseña en `GRAFANA_ADMIN_USER` y `GRAFANA_ADMIN_PASSWORD` del `.env`), Prometheus (`prometheus:9090`), la consola de MinIO (`minio:9001`), Solr (`solr:8983`), la interfaz de RabbitMQ (`rabbitmq:15672`) o Mailpit (`mailpit:8025`), cambiando el nombre y el puerto. El `GET /metrics` de cada servicio tampoco se publica: sólo lo lee Prometheus dentro de la red de docker.
+Lo mismo sirve para Prometheus (`prometheus:9090`), la consola de MinIO (`minio:9001`), Solr (`solr:8983`), la interfaz de RabbitMQ (`rabbitmq:15672`) o Mailpit (`mailpit:8025`), cambiando el nombre y el puerto. El `GET /metrics` de cada servicio tampoco se publica: sólo lo lee Prometheus dentro de la red de docker.
 
 **Probar desde afuera** (desde cualquier compu, con la clave del Grupo 4 en `CLAVE`):
 
@@ -111,7 +113,7 @@ curl -s -o x.pdf -w '%{http_code}
 
 - **Los mails no salen a internet.** En la nube los mails (resumen publicado o rechazado, cuenta nueva de un autor de la agencia) los recibe Mailpit, igual que en local: se ven por el túnel de arriba (`mailpit:8025`). Mandarlos de verdad requiere un proveedor SMTP con dominio verificado y credenciales, que no tenemos.
 - **Una sola VM.** Todo corre en una máquina: si se cae, se cae todo. Las dos instancias de forum-service protegen de la caída de un contenedor, no de la máquina.
-- **Grafana, Prometheus y Jaeger sólo por túnel SSH.** No se publican para no exponer paneles internos.
+- **Prometheus y Jaeger sólo por túnel SSH.** No se publican: Prometheus no tiene login y Jaeger muestra datos de los pedidos. Grafana sí se publica, con login (ver *Grafana* en Operación).
 
 **Apagar para ahorrar crédito.** En el portal, **Detener** la VM deja de cobrar el cómputo (el disco sigue costando unos centavos). Al volver a iniciarla, los contenedores arrancan solos.
 

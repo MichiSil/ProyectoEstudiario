@@ -8,6 +8,11 @@
 #   se reintenta en la otra.
 # - /health es el de forum-service, como dice el contrato: el Grupo 4 lo usa
 #   para saber si la capacidad está arriba.
+# - /grafana/* es Grafana, con su propio login (usuario y contraseña de
+#   GRAFANA_ADMIN_* del .env). Grafana se sirve desde esa subruta
+#   (GF_SERVER_SERVE_FROM_SUB_PATH), así que el prefijo no se recorta. Es el
+#   link "Abrir Grafana" de la pantalla Estado del sistema. Prometheus y Jaeger
+#   siguen sin publicarse.
 # - Todo lo demás es el frontend; su nginx reenvía /api al api-gateway.
 
 {$DOMAIN} {
@@ -23,6 +28,11 @@
 			health_timeout 2s
 			fail_duration 10s
 		}
+	}
+
+	redir /grafana /grafana/
+	handle /grafana/* {
+		reverse_proxy grafana:3000
 	}
 
 	handle {

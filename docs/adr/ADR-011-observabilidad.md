@@ -232,3 +232,37 @@ La jornada de fallas ([`POSTMORTEM.md`](../POSTMORTEM.md), hallazgo 5) mostró d
 - **Tests de las reglas** con `promtool` ([`alerts_test.yml`](../../deploy/prometheus/alerts_test.yml)), con series simuladas: el breaker alternando entre abierto y semiabierto dispara la alerta a los 2 min 15 s; tres confirmaciones con una lenta no dejan `ConfirmarLento` ni en *pending*; veinte por cada 10 min, todas lentas, sí la disparan. Contra las reglas anteriores, los dos primeros casos fallan.
 
 **Consecuencia.** Como mira el último minuto, la alerta del Club también tarda hasta 1 minuto más en resolverse después de que el breaker se cierra.
+
+## Actualización (2026-12-08): estado del sistema en la app y Grafana publicado
+
+En la presentación de la Entrega 2 el profesor marcó que el sistema mide mucho (métricas, alertas, trazas) pero que nadie lo ve: en local hay que abrir Grafana y Prometheus aparte, y en la nube sólo se llegaba por túnel SSH. Como las alertas no tienen canal de aviso (ver *Alertas*), una falla en la nube podía pasar sin que nadie se enterara. Se cambian dos cosas.
+
+**1. Pantalla "Estado del sistema" para el admin** (`/admin/estado`, link en la barra lateral y en Ajustes). Consume `GET /api/admin/status` del api-gateway ([ADR-005](ADR-005-comunicacion.md), actualización del 2026-12-08), que consulta en paralelo el `/health` de cada servicio y de cada instancia del foro, con 2 s por chequeo. La pantalla muestra:
+
+- un resumen ("Todo funciona" o "N servicios con problemas") y hace cuánto fue la última verificación;
+- una tarjeta por servicio e instancia: *Funciona*, *Con problemas* o *Caído*, cuánto tardó en responder y, para forum-service, si el balanceador del gateway le manda pedidos (*En la rotación* / *Fuera de la rotación*);
+- un botón **Abrir Grafana**, para ver lo histórico: tráfico, errores, caché, colas y alertas.
+
+Se actualiza sola cada 15 s mientras la pestaña está visible (con la pestaña oculta no consulta). Un estudiante no ve el link y, si entra a la ruta, vuelve al inicio; el gateway igual responde `403 FORBIDDEN`.
+
+La pantalla es el "está todo arriba ahora"; Grafana sigue siendo donde se ve la evolución y por qué. No reemplaza a las alertas: muestra lo mismo que `ServicioSinResponder` e `InstanciaDelForoFueraDeRotacion`, pero en el momento y en la app que el admin ya usa.
+
+**2. Grafana publicado en la nube.** Caddy manda `https://<dominio>/grafana/` a Grafana ([`Caddyfile`](../../deploy/azure/Caddyfile)), que se sirve desde esa subruta (`GF_SERVER_ROOT_URL` y `GF_SERVER_SERVE_FROM_SUB_PATH` en [`docker-compose.cloud.yml`](../../deploy/azure/docker-compose.cloud.yml)). El api-gateway recibe esa URL en `GRAFANA_PUBLIC_URL`, y es el link del botón.
+
+- Grafana sigue pidiendo login: el usuario y la contraseña de `GRAFANA_ADMIN_*`, que `setup.sh` genera al azar. El registro está cerrado (`GF_USERS_ALLOW_SIGN_UP=false`), la cookie de sesión sólo viaja por HTTPS (`GF_SECURITY_COOKIE_SECURE`) y Grafana bloquea un usuario después de varios intentos fallidos.
+- El puerto 3000 sigue cerrado: se entra sólo por Caddy, con HTTPS.
+- Prometheus, Jaeger, RabbitMQ y Mailpit siguen sin publicarse: Prometheus no tiene login, y los demás muestran datos de los usuarios (mails, eventos). Se ven por túnel SSH, como antes.
+
+**Resuelto.** La consecuencia de la actualización del 2026-11-09 sobre los puertos 9090 y 3000 ya estaba resuelta: [`docker-compose.cloud.yml`](../../deploy/azure/docker-compose.cloud.yml) los resetea y el `.env` de la nube trae `GRAFANA_ADMIN_USER` y `GRAFANA_ADMIN_PASSWORD` propios.
+
+**Validación** (local, con el endpoint del gateway):
+
+- Con todo levantado, la pantalla muestra los seis servicios e instancias en *Funciona* y el resumen "Todo funciona".
+- `docker compose stop forum-service-2`: en la siguiente actualización (15 s como mucho) aparece "1 servicio con problemas", y forum-service-2 sale *Caído*, *Fuera de la rotación* y "No se pudo conectar". Con `docker compose start forum-service-2` vuelve a *Funciona* y *En la rotación*.
+- Como estudiante no aparece el link, `/admin/estado` redirige al inicio y el endpoint responde `403`.
+- Se ve bien en el celular y en tema oscuro.
+
+**Consecuencias.**
+
+- Grafana queda expuesto a internet, aunque con login. Si no se quiere, alcanza con sacar el bloque `/grafana/` del `Caddyfile`: la pantalla sigue andando y el link sólo funciona por túnel.
+- Las alertas siguen sin canal de aviso. La pantalla y Grafana publicado hacen que sea fácil mirarlas, pero alguien tiene que mirar.

@@ -6,6 +6,8 @@
 # - Ningún otro servicio publica puertos: bases de datos, paneles de MinIO,
 #   Solr, Jaeger, RabbitMQ, Mailpit, Prometheus y Grafana quedan sólo en la red interna de docker.
 #   Para verlos, un túnel SSH (ver deploy/azure/README.md).
+# - Grafana es la excepción: Caddy lo publica en https://<dominio>/grafana/,
+#   con su login, para que el admin vea las métricas y las alertas sin túnel.
 
 services:
   caddy:
@@ -28,6 +30,9 @@ services:
     ports: !reset []
   api-gateway:
     ports: !reset []
+    environment:
+      # Link "Abrir Grafana" de la pantalla Estado del sistema.
+      GRAFANA_PUBLIC_URL: "https://${DOMAIN}/grafana/"
   planner-service:
     ports: !reset []
   users-service:
@@ -56,6 +61,15 @@ services:
     ports: !reset []
   grafana:
     ports: !reset []
+    environment:
+      # Se sirve detrás de Caddy en /grafana/ (ver Caddyfile).
+      GF_SERVER_ROOT_URL: "https://${DOMAIN}/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      # Publicado en internet: la cookie de sesión sólo viaja por HTTPS y no
+      # se puede incrustar en otros sitios.
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_COOKIE_SAMESITE: "strict"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
 
 volumes:
   caddy-data:
