@@ -367,4 +367,12 @@ Es el patrón *transactional outbox* con *polling publisher*, la forma estándar
 
 - **Tests unitarios** (`internal/consumer/search_index_test.go`, con el indexador real y un Solr falso por HTTP): con Solr caído (`503` o sin conexión) el evento va a reintento con 1, 2, 4, 8 y 16 s y pide pausa, y después del quinto va a la DLQ; con Solr de vuelta se indexa. El mismo evento dos veces deja un solo documento igual, y un `summary.approved` viejo después del `summary.deleted` no revive el resumen. `summary.rated` actualiza el promedio en el índice. Los mensajes inválidos van a la DLQ sin llegar a Solr. `internal/broker` prueba la pausa hasta que Solr vuelve.
 - **Tests de integración:** contra MongoDB, `TestCalificarAvisaAlIndexador` comprueba que calificar deja `summary.rated` en el *outbox* sin el usuario y que al publicarse se saca; contra Solr, `TestIntegracionIndexadorYBusqueda` indexa por eventos en lugar de sincronizar.
-- **Con el sistema levantado** (`docker compose`, dos instancias de forum-service): *pendiente, se completa con la prueba del profesor (Solr apagado → aprobar → prender Solr) y los tiempos medidos.*
+- **Con el sistema levantado** (`docker compose`, dos instancias de forum-service, todo por el api-gateway; dos corridas):
+
+| Prueba | Resultado |
+|---|---|
+| Un resumen aprobado aparece en la búsqueda, con Solr andando (CA-19) | **7,5 s** y **6,8 s** (límite: 60 s) |
+| **Caso del profesor:** Solr apagado 60 s, subir y aprobar, prender Solr | Con Solr apagado, aprobar responde `200` y la búsqueda `503`. A los 10 s y a los 60 s, `forum.search-indexer` tiene el evento en *Ready* (2 copias: lo publicaron los relays de las dos instancias), **0 consumidores** (los dos indexadores en pausa) y la DLQ vacía. Solr tarda unos 34 s en arrancar y el resumen aparece **8,9 s y 9,5 s después de que Solr responde** (≤ 5 s hasta que el consumidor lo detecta + `commitWithin` ≤ 5 s). En el log: `Solr no responde: el consumo de la cola queda en pausa…`, `Solr volvió: se retoma el consumo de la cola` e `índice actualizado` con `retries: 2`: llegó por el evento, sin DLQ ni reconciliación. Después, la cola queda vacía y con 2 consumidores. |
+| Calificar con 5 y filtrar con `minRating=5` | Aparece a los **7,1 s** y **6,4 s** (`summary.rated`, `lagMs` < 1 s hasta Solr) |
+| Un resumen eliminado deja de aparecer (CA-20) | **1,2 s**: cada página se arma desde MongoDB y no muestra lo que ya no está aprobado; el `summary.deleted` lo saca de Solr en menos de 1 s |
+| Evento repetido | Con dos instancias, los dos relays publicaron el mismo `summary.rated` y el mismo `summary.deleted`; cada instancia procesó una copia (mismo `eventId` en los dos logs) y el índice quedó igual |
