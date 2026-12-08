@@ -146,12 +146,14 @@ http://localhost:15672, pestaña **Queues and Streams**. forum-service publica e
 | `notifications.summary-moderation` | notification-service | Mail al autor cuando su resumen se aprueba o se rechaza |
 | `users.benefits` | users-service | 50 puntos en el Club de Beneficios por resumen aprobado |
 | `users.external-authors` | users-service | Cuenta y mail para el autor de un documento de la agencia |
+| `forum.search-indexer` | forum-service (las dos instancias) | Pone al día el índice de Solr con cada aprobación, eliminación o calificación |
 | `*.retry` | nadie | Espera: cada mensaje vence según su backoff y vuelve a su cola |
 | `*.dlq` | nadie | Mensajes con error permanente o reintentos agotados |
 
 - **Qué mirar:** *Ready* (mensajes esperando), *Unacked* (procesándose) y *Consumers* (si es 0, el servicio que la consume está caído).
 - **Ver un mensaje:** entrar a la cola, **Get messages**. Trae el evento con su `eventId` y su `correlationId`.
 - **Reintentos de los mails:** 5 s, 15 s, 45 s, 2 min 15 s y 6 min 45 s. Después, a `notifications.dlq`.
+- **Reintentos del índice de búsqueda:** 1 s, 2 s, 4 s, 8 s y 16 s. Después, a `forum.search-indexer.dlq`. Si el que falla es Solr, el indexador deja de consumir hasta que vuelve: los eventos se acumulan en *Ready* de `forum.search-indexer` y *Consumers* sigue en 2.
 - **Reinyectar desde la DLQ** cuando se arregló la causa: en la cola `.dlq`, **Move messages** a la cola principal. Los consumidores son idempotentes, así que reprocesar no duplica mails ni puntos.
 - **Si RabbitMQ está caído,** los eventos quedan en el *outbox* de cada resumen en MongoDB y se publican cuando vuelve (panel "Eventos pendientes en el outbox" de Grafana).
 
@@ -160,11 +162,11 @@ http://localhost:15672, pestaña **Queues and Streams**. forum-service publica e
 http://localhost:3000 → tablero **Estudiario: estado general**:
 
 - **Servicios:** tráfico, errores 5xx y latencia p95 por servicio.
-- **Foro:** pedidos por instancia, instancias en la rotación del balanceador, aciertos de la caché, listados sin Solr, eventos pendientes en el outbox y retraso del índice.
+- **Foro:** pedidos por instancia, instancias en la rotación del balanceador, aciertos de la caché, listados sin Solr, eventos pendientes en el outbox, retraso del índice e indexador en pausa.
 - **Mensajería y Club:** mensajes de moderación por resultado, mensajes en la DLQ, llamadas al Club y estado de su *circuit breaker*, puntos pendientes.
 - **Plan de estudio:** propuestas por origen (IA o reglas), confirmaciones y alertas disparadas.
 
-Alertas ([`deploy/prometheus/alerts.yml`](../deploy/prometheus/alerts.yml)): `ErroresAltos`, `InstanciaDelForoFueraDeRotacion`, `ServicioSinResponder`, `ConfirmarLento`, `MensajesEnLaDLQ` y `ClubDeBeneficiosNoDisponible`. Activas en http://localhost:9090/alerts.
+Alertas ([`deploy/prometheus/alerts.yml`](../deploy/prometheus/alerts.yml)): `ErroresAltos`, `InstanciaDelForoFueraDeRotacion`, `ServicioSinResponder`, `ConfirmarLento`, `MensajesEnLaDLQ`, `IndexadorEnLaDLQ` y `ClubDeBeneficiosNoDisponible`. Activas en http://localhost:9090/alerts.
 
 ## 8. Ejercicios: encontrar dónde falló
 
@@ -177,8 +179,8 @@ Hacer cada uno siguiendo el pedido con su `correlationId`. Al terminar, volver t
 
 **2. Se cae Solr.**
 - Provocarlo: `docker compose stop solr`, subir y aprobar un resumen y buscarlo por una palabra del título.
-- Qué ver: la búsqueda por texto responde `503`; el listado sin texto sigue andando desde MongoDB (panel "Listados sin Solr"). En los logs de forum-service, `falló la sincronización del índice`.
-- Volver: `docker compose start solr`. El resumen aparece en la búsqueda unos segundos después.
+- Qué ver: la búsqueda por texto responde `503`; el listado sin texto sigue andando desde MongoDB (panel "Listados sin Solr"). En los logs de forum-service, `error transitorio, el evento se reintenta` y después `Solr no responde: el consumo de la cola queda en pausa y los eventos esperan en RabbitMQ`. En RabbitMQ, el evento de la aprobación queda en *Ready* de `forum.search-indexer` (no va a la DLQ). En Grafana, "Indexador en pausa" se pone en rojo.
+- Volver: `docker compose start solr`. Cuando Solr termina de arrancar, el log dice `Solr volvió: se retoma el consumo de la cola` y después `índice actualizado` con el `summaryId` y el `lagMs`. El resumen aparece en la búsqueda unos segundos después, sin esperar la reconciliación.
 
 **3. Se cae una instancia del foro.**
 - Provocarlo: `docker compose stop forum-service-2` y pedir el listado varias veces.
