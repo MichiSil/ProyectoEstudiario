@@ -292,7 +292,11 @@ func (m *Mongo) Rate(ctx context.Context, summaryID, userID string, score int, a
 		if !existed {
 			dCount = 1
 		}
-		r, err = m.addToRating(ctx, summaryID, dSum, dCount, at)
+		// En la misma actualización atómica va summary.rated al outbox
+		// (ADR-005, 3.3): el indexador lo recibe por la cola
+		// forum.search-indexer y pasa el promedio nuevo a Solr en segundos
+		// (ADR-006, actualización del 2026-12-07).
+		r, err = m.addToRating(ctx, summaryID, dSum, dCount, at, ratedEvent(ctx, summaryID, at))
 		return err
 	})
 	return r, err
@@ -318,12 +322,11 @@ func (m *Mongo) upsertRating(ctx context.Context, summaryID, userID string, scor
 	return before.Score, err == nil, err
 }
 
-// addToRating suma dSum y dCount a la calificación del resumen y recalcula el
-// promedio, en una sola actualización (con pipeline) sobre un documento: es
-// atómica en MongoDB. updatedAt cambia junto con el promedio: así el
-// indexador (que busca los cambios por updatedAt cada 5 s) lo pasa a Solr en
-// el próximo ciclo (ADR-006).
-func (m *Mongo) addToRating(ctx context.Context, summaryID string, dSum, dCount int, at time.Time) (model.Rating, error) {
+// addToRating suma dSum y dCount a la calificación del resumen, recalcula el
+// promedio y agrega event (summary.rated) al outbox, en una sola actualización
+// (con pipeline) sobre un documento: es atómica en MongoDB. El promedio y la
+// cantidad del evento son los que calcula esta misma actualización.
+func (m *Mongo) addToRating(ctx context.Context, summaryID string, dSum, dCount int, at time.Time, event model.OutboxEvent) (model.Rating, error) {
 	// Los resúmenes calificados antes de este cambio no tienen rating.sum: se
 	// calcula del promedio y la cantidad (el promedio de enteros por la
 	// cantidad da la suma, redondeada para quitar el error de coma flotante).
@@ -345,6 +348,13 @@ func (m *Mongo) addToRating(ctx context.Context, summaryID string, dSum, dCount 
 				bson.D{{Key: "$gt", Value: bson.A{"$rating.count", 0}}},
 				bson.D{{Key: "$divide", Value: bson.A{"$rating.sum", "$rating.count"}}},
 				0,
+			}}}},
+		}}},
+		// Un pipeline no acepta $push: el evento se agrega al final del outbox.
+		{{Key: "$set", Value: bson.D{
+			{Key: "outbox", Value: bson.D{{Key: "$concatArrays", Value: bson.A{
+				bson.D{{Key: "$ifNull", Value: bson.A{"$outbox", bson.A{}}}},
+				bson.A{ratedEventExpr(event)},
 			}}}},
 		}}},
 	}

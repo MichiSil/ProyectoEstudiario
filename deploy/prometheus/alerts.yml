@@ -62,6 +62,15 @@ groups:
           summary: "Hay mails de moderación en notifications.dlq"
           description: "notification-service mandó {{ $value | humanize }} mensajes a la DLQ en los últimos 10 minutos: esos autores no recibieron el mail."
 
+      # Eventos del indexador de Solr que agotaron los reintentos (ADR-006).
+      - alert: IndexadorEnLaDLQ
+        expr: increase(forum_search_index_events_total{result="dlq"}[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Hay eventos del índice de búsqueda en forum.search-indexer.dlq"
+          description: "forum-service mandó {{ $value | humanize }} eventos a la DLQ en los últimos 10 minutos: esos cambios llegan a la búsqueda recién con la reconciliación."
+
       # El Club de Beneficios no responde y el circuit breaker está abierto (ADR-015).
       # Cada 30 s el breaker pasa a semiabierto para probar: con max_over_time ese
       # momento no reinicia el "for" y la alerta salta al minuto.

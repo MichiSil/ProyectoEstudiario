@@ -28,6 +28,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/correlation"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/model"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/repository"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/search"
@@ -381,9 +382,12 @@ func TestListadoDesdeMongoConSolrCaido(t *testing.T) {
 	}
 }
 
-// Calificar cambia el updatedAt del resumen junto con el promedio: así el
-// indexador lo pasa a Solr en el próximo ciclo (unos 5 s) y el filtro por
-// calificación mínima lo ve enseguida, sin esperar la reconciliación.
+// Calificar guarda summary.rated en el outbox en la misma escritura que el
+// promedio: el indexador lo recibe por la cola forum.search-indexer y el
+// filtro por calificación mínima lo ve en segundos, sin esperar la
+// reconciliación (ADR-006, actualización del 2026-12-07). Al publicarse, el
+// evento se saca del outbox, para que el documento no crezca con cada
+// calificación.
 func TestCalificarAvisaAlIndexador(t *testing.T) {
 	db := newDB(t)
 	repo, ctx := repository.New(db), context.Background()
@@ -391,25 +395,56 @@ func TestCalificarAvisaAlIndexador(t *testing.T) {
 	_ = repo.Create(ctx, s)
 	_ = repo.Moderate(ctx, s.ID, model.Moderation{To: model.StatusApproved, By: "a", At: time.Now().UTC(), Event: event(model.EventApproved)})
 
-	since := time.Now().UTC().Add(time.Second).Truncate(time.Millisecond)
-	ratedAt := since.Add(time.Second)
-	if _, err := repo.Rate(ctx, s.ID, "ana", 4, ratedAt); err != nil {
+	ratedAt := time.Now().UTC().Truncate(time.Millisecond)
+	// El correlationId lo puede elegir el cliente: uno que empieza con "$" no
+	// se tiene que leer como un campo del pipeline.
+	rateCtx := correlation.WithID(ctx, "$rating.sum")
+	if _, err := repo.Rate(rateCtx, s.ID, "ana", 4, ratedAt); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := repo.ChangedSince(ctx, since)
+	got, err := repo.Get(ctx, s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, c := range changed {
-		if c.ID == s.ID {
-			found = true
-			if c.Rating.Average != 4 || !c.UpdatedAt.Equal(ratedAt) {
-				t.Errorf("cambio = rating %+v, updatedAt %v; se esperaba 4 y %v", c.Rating, c.UpdatedAt, ratedAt)
-			}
+	var rated *model.OutboxEvent
+	for i, ev := range got.Outbox {
+		if ev.EventType == model.EventRated {
+			rated = &got.Outbox[i]
 		}
 	}
-	if !found {
-		t.Error("el resumen calificado no aparece en ChangedSince: el indexador no se entera hasta la reconciliación")
+	if rated == nil {
+		t.Fatal("calificar no guardó summary.rated en el outbox: el indexador no se entera hasta la reconciliación")
+	}
+	if rated.PublishedAt != nil || rated.Data["summaryId"] != s.ID || !rated.OccurredAt.Equal(ratedAt) || got.Rating.Average != 4 {
+		t.Errorf("evento = %+v, rating %+v; se esperaba sin publicar, del resumen %s, a las %v, con promedio 4", rated, got.Rating, s.ID, ratedAt)
+	}
+	if _, ok := rated.Data["userId"]; ok {
+		t.Error("summary.rated no tiene que llevar quién calificó")
+	}
+	// El promedio y la cantidad del evento son los de la misma escritura.
+	var rr struct {
+		Average float64 `bson:"average"`
+		Count   int     `bson:"count"`
+	}
+	b, _ := bson.Marshal(rated.Data["rating"])
+	if err := bson.Unmarshal(b, &rr); err != nil || rr.Average != 4 || rr.Count != 1 {
+		t.Errorf("data.rating = %+v (%v); se esperaba promedio 4 y 1 voto", rr, err)
+	}
+	if rated.CorrelationID != "$rating.sum" {
+		t.Errorf("correlationId = %q; se esperaba el texto tal cual", rated.CorrelationID)
+	}
+
+	// Al publicarlo, el relay lo saca del outbox; los de moderación quedan marcados.
+	if err := repo.MarkPublished(ctx, model.PendingEvent{SummaryID: s.ID, Event: *rated}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = repo.Get(ctx, s.ID)
+	for _, ev := range got.Outbox {
+		if ev.EventType == model.EventRated {
+			t.Errorf("summary.rated publicado sigue en el outbox: %+v", ev)
+		}
+	}
+	if len(got.Outbox) != 1 || got.Outbox[0].EventType != model.EventApproved {
+		t.Errorf("outbox = %+v, se esperaba sólo el summary.approved", got.Outbox)
 	}
 }

@@ -11,10 +11,13 @@
 #
 #   forum.events ──summary.approved──────────────▶ users.benefits          (puntos del Club, RF-28)
 #   forum.events ──document.external-registered──▶ users.external-authors  (cuenta del autor externo, ADR-014)
+#   forum.events ──summary.approved / summary.deleted / summary.rated──▶ forum.search-indexer
+#                (el indexador de Solr de forum-service, ADR-006; reintentos de 1, 2, 4, 8 y 16 s)
 #   cada una con su cola .retry y su .dlq, igual que las de notificaciones
 #
 # Permisos:
-#   - forum-service sólo puede publicar en forum.events.
+#   - forum-service publica en forum.events, lee sólo forum.search-indexer y
+#     publica en su .retry y su .dlq (por el exchange por defecto).
 #   - notification-service y users-service sólo pueden leer sus colas y
 #     publicar en las de reintentos y la DLQ (por el exchange por defecto).
 #   Ninguno puede declarar ni borrar colas o exchanges: la topología es ésta.
@@ -66,7 +69,7 @@ done
 # --- Usuarios propios (sin tags: no entran a la interfaz web) ---
 api PUT "/users/$FORUM_RABBITMQ_USER" "{\"password\":\"$FORUM_RABBITMQ_PASSWORD\",\"tags\":\"\"}"
 api PUT "/permissions/$VHOST/$FORUM_RABBITMQ_USER" \
-	'{"configure":"^$","write":"^forum\\.events$","read":"^$"}'
+	'{"configure":"^$","write":"^(forum\\.events|amq\\.default)$","read":"^forum\\.search-indexer$"}'
 
 api PUT "/users/$NOTIFICATION_RABBITMQ_USER" "{\"password\":\"$NOTIFICATION_RABBITMQ_PASSWORD\",\"tags\":\"\"}"
 api PUT "/permissions/$VHOST/$NOTIFICATION_RABBITMQ_USER" \
@@ -90,16 +93,23 @@ api PUT "/queues/$VHOST/notifications.retry" \
 
 api PUT "/queues/$VHOST/notifications.dlq" '{"durable":true}'
 
-# Colas de users-service: el mismo esquema de cola principal, reintentos y DLQ.
-# users_queues COLA ROUTING_KEY
-users_queues() {
+# Colas con el mismo esquema de cola principal, reintentos y DLQ que las de
+# notificaciones: las de users-service y la del indexador de forum-service.
+# cola_con_reintentos COLA ROUTING_KEY
+cola_con_reintentos() {
 	api PUT "/queues/$VHOST/$1" '{"durable":true}'
 	api POST "/bindings/$VHOST/e/forum.events/q/$1" "{\"routing_key\":\"$2\"}"
 	api PUT "/queues/$VHOST/$1.retry" \
 		"{\"durable\":true,\"arguments\":{\"x-dead-letter-exchange\":\"\",\"x-dead-letter-routing-key\":\"$1\"}}"
 	api PUT "/queues/$VHOST/$1.dlq" '{"durable":true}'
 }
-users_queues users.benefits summary.approved
-users_queues users.external-authors document.external-registered
+cola_con_reintentos users.benefits summary.approved
+cola_con_reintentos users.external-authors document.external-registered
 
-echo "RabbitMQ listo (exchange forum.events, colas notifications.* y users.*, usuarios $FORUM_RABBITMQ_USER, $NOTIFICATION_RABBITMQ_USER y $USERS_RABBITMQ_USER)"
+# Cola del indexador de búsqueda de forum-service (ADR-005, 3.1; ADR-006,
+# actualización del 2026-12-07): el mismo esquema, con tres routing keys.
+cola_con_reintentos forum.search-indexer summary.approved
+api POST "/bindings/$VHOST/e/forum.events/q/forum.search-indexer" '{"routing_key":"summary.deleted"}'
+api POST "/bindings/$VHOST/e/forum.events/q/forum.search-indexer" '{"routing_key":"summary.rated"}'
+
+echo "RabbitMQ listo (exchange forum.events, colas notifications.*, users.* y forum.search-indexer, usuarios $FORUM_RABBITMQ_USER, $NOTIFICATION_RABBITMQ_USER y $USERS_RABBITMQ_USER)"

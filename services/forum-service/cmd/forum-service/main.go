@@ -23,9 +23,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/apikey"
+	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/broker"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/cache"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/cached"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/cleanup"
+	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/consumer"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/controller"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/observability"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/ratelimit"
@@ -158,11 +160,15 @@ func run(logger *slog.Logger) error {
 	var summarySearch service.SummarySearch = repository.NewSearch(db)
 	if solrURL := os.Getenv("SOLR_URL"); solrURL != "" {
 		solr := search.NewSolr(solrURL)
-		indexer := &search.Indexer{Solr: solr, Source: repo, Logger: logger,
+		reconcileEvery, err := durationEnv("FORUM_SEARCH_RECONCILE_INTERVAL", search.DefaultReconcileInterval)
+		if err != nil {
+			return err
+		}
+		indexer := &search.Indexer{Solr: solr, Source: repo, Logger: logger, ReconcileInterval: reconcileEvery,
 			// Cuando Solr ya muestra el cambio (CommitWithin), el listado
 			// cacheado se invalida otra vez (ver cached.Repository.InvalidateList).
 			Changed: func(ctx context.Context) {
-				time.AfterFunc(search.CommitWithin, func() { cachedRepo.InvalidateList(ctx) })
+				time.AfterFunc(search.CommitWithin, func() { cachedRepo.InvalidateList(context.WithoutCancel(ctx)) })
 			}}
 		if len(os.Args) > 1 && os.Args[1] == "reindex" {
 			started := time.Now()
@@ -180,8 +186,25 @@ func run(logger *slog.Logger) error {
 			Fallback: summarySearch, // la búsqueda sobre MongoDB
 			Logger:   logger,
 		}
+		// El índice se pone al día por eventos: el indexador consume la cola
+		// forum.search-indexer (summary.approved, summary.deleted y
+		// summary.rated). La reconciliación de indexer.Run queda como red de
+		// seguridad, al arrancar y cada reconcileEvery (ADR-006, actualización
+		// del 2026-12-07).
 		go indexer.Run(ctx)
-		logger.Info("búsqueda sobre Solr", "url", solrURL)
+		if amqpURL := os.Getenv("RABBITMQ_URL"); amqpURL != "" {
+			go (&broker.Consumer{
+				URL:     amqpURL,
+				Handler: &consumer.SearchIndex{Indexer: indexer, Logger: logger},
+				Logger:  logger,
+				Queue:   broker.SearchIndexQueue, RetryQueue: broker.SearchIndexRetryQueue, DLQ: broker.SearchIndexDLQ,
+				// No toma mensajes hasta que el esquema esté aplicado y Solr responda.
+				Ready: indexer.Ready,
+			}).Run(ctx)
+		} else {
+			logger.Warn("sin RABBITMQ_URL: el índice de Solr sólo se pone al día con la reconciliación")
+		}
+		logger.Info("búsqueda sobre Solr", "url", solrURL, "reconcileIntervalMs", reconcileEvery.Milliseconds())
 	} else if len(os.Args) > 1 && os.Args[1] == "reindex" {
 		return errors.New("reindex necesita SOLR_URL")
 	} else {

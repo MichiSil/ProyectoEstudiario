@@ -20,25 +20,12 @@ const scanTimeout = 2 * time.Minute
 var sinOutbox = bson.D{{Key: "outbox", Value: 0}}
 
 // GetMany devuelve los resúmenes con esos ids, en cualquier orden y estado.
-// Los que no existen no vienen.
+// Los que no existen no vienen. La usan la búsqueda (para armar la página) y
+// el indexador (para releer el estado actual del resumen de cada evento).
 func (m *Mongo) GetMany(ctx context.Context, ids []string) (out []model.Summary, err error) {
 	err = m.run(ctx, func(ctx context.Context) error {
 		cur, err := m.summaries.Find(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}},
 			options.Find().SetProjection(sinOutbox))
-		if err != nil {
-			return err
-		}
-		return cur.All(ctx, &out)
-	})
-	return out, err
-}
-
-// ChangedSince devuelve los resúmenes con updatedAt desde since, en cualquier
-// estado: el indexador agrega los aprobados y borra el resto.
-func (m *Mongo) ChangedSince(ctx context.Context, since time.Time) (out []model.Summary, err error) {
-	err = m.run(ctx, func(ctx context.Context) error {
-		cur, err := m.summaries.Find(ctx, bson.D{{Key: "updatedAt", Value: bson.D{{Key: "$gte", Value: since}}}},
-			options.Find().SetProjection(sinOutbox).SetSort(bson.D{{Key: "updatedAt", Value: 1}}))
 		if err != nil {
 			return err
 		}
