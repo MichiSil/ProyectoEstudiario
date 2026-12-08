@@ -422,6 +422,10 @@ func (s *Service) Availability(ctx context.Context, studentID string) (domain.Av
 	return av, err
 }
 
+// ProposalLeadTime es lo mínimo que falta para que empiece la primera sesión
+// de una propuesta, contado desde que se pide (RN-11 al confirmar).
+const ProposalLeadTime = 15 * time.Minute
+
 // ProposePlan pide una propuesta de plan para un examen (RF-08). La propuesta
 // se guarda en estado "propuesto" y no reserva nada (RN-08).
 func (s *Service) ProposePlan(ctx context.Context, studentID, examID string) (domain.Plan, error) {
@@ -459,7 +463,12 @@ func (s *Service) ProposePlan(ctx context.Context, studentID, examID string) (do
 		return domain.Plan{}, err
 	}
 
-	proposal, err := s.Generator.Generate(ctx, ProposalInput{Subject: subject, Exam: exam, Availability: av, Now: now, Materials: materials, Booked: booked})
+	// Los generadores ven el momento actual más ProposalLeadTime: ninguna
+	// sesión propuesta empieza antes de que el estudiante tenga tiempo de
+	// revisarla y confirmarla. Sin este margen, una propuesta pedida a las
+	// 14:59:58 podía empezar a las 15:00 y confirmarla a las 15:00:01 fallaba
+	// por RN-11 (lo encontró el test end-to-end del agente por MCP).
+	proposal, err := s.Generator.Generate(ctx, ProposalInput{Subject: subject, Exam: exam, Availability: av, Now: now.Add(ProposalLeadTime), Materials: materials, Booked: booked})
 	if err != nil {
 		return domain.Plan{}, fmt.Errorf("generar propuesta: %w", err)
 	}
