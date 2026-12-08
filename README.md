@@ -296,6 +296,21 @@ npx @modelcontextprotocol/inspector
 # Encabezado: Authorization: Bearer $TOKEN
 ```
 
+**El agente.** [`services/planner-service/cmd/agente`](services/planner-service/cmd/agente/main.go) es un agente de IA que usa ese servidor: inicia sesión como el estudiante, se conecta por MCP a través del gateway, le pasa las herramientas al mismo modelo de IA del planificador (Groq, con `AI_API_KEY`) y ejecuta las que el modelo elige. Muestra cada llamada, para ver qué hizo:
+
+```bash
+cd services/planner-service
+export AI_API_KEY=$(grep ^AI_API_KEY= ../../.env | cut -d= -f2 | tr -d '\r')
+ESTUDIARIO_EMAIL=ana@example.com ESTUDIARIO_PASSWORD='...' \
+  go run ./cmd/agente "¿Qué exámenes tengo? Proponeme un plan para el más cercano."
+# conectado por MCP a http://localhost:8080/api/planner/mcp · herramientas: listar_materias, listar_examenes, proponer_plan
+# → listar_examenes {}
+# → proponer_plan {"examenId":"..."}
+# (la respuesta del agente, que termina recordando que el plan se confirma desde la app)
+```
+
+El plan queda **propuesto**: aparece en la pantalla Plan de la app y el estudiante lo confirma ahí. Los tests end-to-end del agente (`TestAgenteMCP_*`) hacen lo mismo con un cliente MCP sin modelo de IA, para que el resultado no dependa de lo que elija el modelo ([tests/e2e/README.md](tests/e2e/README.md)).
+
 ### Tests end-to-end
 
 Recorren el flujo principal completo contra el sistema levantado, a través del gateway (SPEC 10.2): registro, materia, examen, disponibilidad, propuesta, confirmación, reintento idempotente y propuesta con la IA caída (`AI_FALLBACK`). Cómo correrlos: [tests/e2e/README.md](tests/e2e/README.md).

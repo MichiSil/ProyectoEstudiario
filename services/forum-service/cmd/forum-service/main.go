@@ -40,6 +40,19 @@ import (
 
 const serviceName = "forum-service"
 
+// optionalDuration lee una duración (por ejemplo "2m"); vacía es 0.
+func optionalDuration(key string) (time.Duration, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s: %q no es una duración válida (por ejemplo 2m o 30s)", key, v)
+	}
+	return d, nil
+}
+
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -132,6 +145,15 @@ func run(logger *slog.Logger) error {
 	prometheus.MustRegister(cacheMetrics)
 	go cacheMetrics.Log(ctx, logger, forumCache.Name(), time.Minute)
 	cachedRepo := &cached.Repository{Repository: repo, Cache: forumCache, Metrics: cacheMetrics, Logger: logger}
+	// La vigencia se puede cambiar sin recompilar, para medir otros valores
+	// (ADR-007, actualización del 2026-12-07).
+	if cachedRepo.TTLDetail, err = optionalDuration("CACHE_DETAIL_TTL"); err != nil {
+		return err
+	}
+	if cachedRepo.TTLList, err = optionalDuration("CACHE_LIST_TTL"); err != nil {
+		return err
+	}
+	logger.Info("vigencia de la caché del foro", "detail", cachedRepo.DetailTTLValue().String(), "list", cachedRepo.ListTTLValue().String())
 
 	// Búsqueda sobre Solr (ADR-006), con el indexador corriendo aparte. Sin
 	// SOLR_URL (por ejemplo, al probar sin Docker) se usa la de MongoDB.

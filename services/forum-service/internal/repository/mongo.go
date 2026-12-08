@@ -273,52 +273,101 @@ func (m *Mongo) ExistingFileKeys(ctx context.Context, keys []string) (found map[
 // transacción: el promedio puede quedar desfasado un instante (ADR-003).
 func (m *Mongo) Rate(ctx context.Context, summaryID, userID string, score int, at time.Time) (r model.Rating, err error) {
 	err = m.run(ctx, func(ctx context.Context) error {
-		_, err := m.ratings.UpdateOne(ctx,
-			bson.D{{Key: "summaryId", Value: summaryID}, {Key: "userId", Value: userID}},
-			bson.D{
-				{Key: "$set", Value: bson.D{{Key: "score", Value: score}, {Key: "updatedAt", Value: at}}},
-				{Key: "$setOnInsert", Value: bson.D{{Key: "createdAt", Value: at}}},
-			},
-			options.UpdateOne().SetUpsert(true))
+		// 1. Se guarda el puntaje y se lee el anterior, en una sola operación
+		// sobre la calificación del estudiante (índice único summaryId+userId).
+		prev, existed, err := m.upsertRating(ctx, summaryID, userID, score, at)
 		if mongo.IsDuplicateKeyError(err) {
-			// Dos upserts simultáneos del mismo estudiante: el otro ya insertó; se reintenta como actualización.
-			_, err = m.ratings.UpdateOne(ctx,
-				bson.D{{Key: "summaryId", Value: summaryID}, {Key: "userId", Value: userID}},
-				bson.D{{Key: "$set", Value: bson.D{{Key: "score", Value: score}, {Key: "updatedAt", Value: at}}}})
+			// Dos upserts simultáneos del mismo estudiante: el otro ya insertó; se
+			// reintenta y ahora se lee su puntaje como el anterior.
+			prev, existed, err = m.upsertRating(ctx, summaryID, userID, score, at)
 		}
 		if err != nil {
 			return err
 		}
-		cur, err := m.ratings.Aggregate(ctx, mongo.Pipeline{
-			{{Key: "$match", Value: bson.D{{Key: "summaryId", Value: summaryID}}}},
-			{{Key: "$group", Value: bson.D{
-				{Key: "_id", Value: nil},
-				{Key: "average", Value: bson.D{{Key: "$avg", Value: "$score"}}},
-				{Key: "count", Value: bson.D{{Key: "$sum", Value: 1}}},
-			}}},
-		})
-		if err != nil {
-			return err
+		// 2. Se suma la diferencia al resumen, en una sola actualización atómica
+		// (ADR-004): Sum += score - anterior, Count += 1 si es nueva, y el
+		// promedio se calcula ahí mismo. Dos calificaciones simultáneas suman
+		// cada una lo suyo y no se pisan, como pasaba al recalcular y guardar.
+		dSum, dCount := score-prev, 0
+		if !existed {
+			dCount = 1
 		}
-		var out []model.Rating
-		if err := cur.All(ctx, &out); err != nil {
-			return err
-		}
-		if len(out) == 1 {
-			r = out[0]
-		}
-		// En la misma actualización que el promedio se guarda summary.rated en
-		// el outbox (ADR-005, 3.3): el indexador lo recibe por la cola
-		// forum.search-indexer y pasa el promedio nuevo a Solr en segundos, sin
-		// esperar la reconciliación (ADR-006, actualización del 2026-12-07).
-		_, err = m.summaries.UpdateOne(ctx, bson.D{{Key: "_id", Value: summaryID}},
-			bson.D{
-				{Key: "$set", Value: bson.D{{Key: "rating", Value: r}, {Key: "updatedAt", Value: at}}},
-				{Key: "$push", Value: bson.D{{Key: "outbox", Value: ratedEvent(ctx, summaryID, r, at)}}},
-			})
+		// En la misma actualización atómica va summary.rated al outbox
+		// (ADR-005, 3.3): el indexador lo recibe por la cola
+		// forum.search-indexer y pasa el promedio nuevo a Solr en segundos
+		// (ADR-006, actualización del 2026-12-07).
+		r, err = m.addToRating(ctx, summaryID, dSum, dCount, at, ratedEvent(ctx, summaryID, at))
 		return err
 	})
 	return r, err
+}
+
+// upsertRating guarda el puntaje del estudiante y devuelve el que tenía antes
+// (RN-30: calificar de nuevo reemplaza el puntaje).
+func (m *Mongo) upsertRating(ctx context.Context, summaryID, userID string, score int, at time.Time) (prev int, existed bool, err error) {
+	var before struct {
+		Score int `bson:"score"`
+	}
+	err = m.ratings.FindOneAndUpdate(ctx,
+		bson.D{{Key: "summaryId", Value: summaryID}, {Key: "userId", Value: userID}},
+		bson.D{
+			{Key: "$set", Value: bson.D{{Key: "score", Value: score}, {Key: "updatedAt", Value: at}}},
+			{Key: "$setOnInsert", Value: bson.D{{Key: "createdAt", Value: at}}},
+		},
+		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.Before).
+			SetProjection(bson.D{{Key: "score", Value: 1}})).Decode(&before)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return 0, false, nil // no había calificado: se insertó
+	}
+	return before.Score, err == nil, err
+}
+
+// addToRating suma dSum y dCount a la calificación del resumen, recalcula el
+// promedio y agrega event (summary.rated) al outbox, en una sola actualización
+// (con pipeline) sobre un documento: es atómica en MongoDB. El promedio y la
+// cantidad del evento son los que calcula esta misma actualización.
+func (m *Mongo) addToRating(ctx context.Context, summaryID string, dSum, dCount int, at time.Time, event model.OutboxEvent) (model.Rating, error) {
+	// Los resúmenes calificados antes de este cambio no tienen rating.sum: se
+	// calcula del promedio y la cantidad (el promedio de enteros por la
+	// cantidad da la suma, redondeada para quitar el error de coma flotante).
+	oldSum := bson.D{{Key: "$ifNull", Value: bson.A{"$rating.sum", bson.D{{Key: "$round", Value: bson.A{
+		bson.D{{Key: "$multiply", Value: bson.A{
+			bson.D{{Key: "$ifNull", Value: bson.A{"$rating.average", 0}}},
+			bson.D{{Key: "$ifNull", Value: bson.A{"$rating.count", 0}}},
+		}}}, 0,
+	}}}}}}
+	oldCount := bson.D{{Key: "$ifNull", Value: bson.A{"$rating.count", 0}}}
+	pipeline := mongo.Pipeline{
+		{{Key: "$set", Value: bson.D{
+			{Key: "rating.sum", Value: bson.D{{Key: "$toInt", Value: bson.D{{Key: "$add", Value: bson.A{oldSum, dSum}}}}}},
+			{Key: "rating.count", Value: bson.D{{Key: "$add", Value: bson.A{oldCount, dCount}}}},
+			{Key: "updatedAt", Value: at},
+		}}},
+		{{Key: "$set", Value: bson.D{
+			{Key: "rating.average", Value: bson.D{{Key: "$cond", Value: bson.A{
+				bson.D{{Key: "$gt", Value: bson.A{"$rating.count", 0}}},
+				bson.D{{Key: "$divide", Value: bson.A{"$rating.sum", "$rating.count"}}},
+				0,
+			}}}},
+		}}},
+		// Un pipeline no acepta $push: el evento se agrega al final del outbox.
+		{{Key: "$set", Value: bson.D{
+			{Key: "outbox", Value: bson.D{{Key: "$concatArrays", Value: bson.A{
+				bson.D{{Key: "$ifNull", Value: bson.A{"$outbox", bson.A{}}}},
+				bson.A{ratedEventExpr(event)},
+			}}}},
+		}}},
+	}
+	var after struct {
+		Rating model.Rating `bson:"rating"`
+	}
+	err := m.summaries.FindOneAndUpdate(ctx, bson.D{{Key: "_id", Value: summaryID}}, pipeline,
+		options.FindOneAndUpdate().SetReturnDocument(options.After).
+			SetProjection(bson.D{{Key: "rating", Value: 1}})).Decode(&after)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return model.Rating{}, model.ErrNotFound
+	}
+	return after.Rating, err
 }
 
 // ---------- Idempotencia (RN-40) ----------

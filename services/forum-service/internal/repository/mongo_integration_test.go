@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/correlation"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/model"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/repository"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/search"
@@ -182,6 +184,79 @@ func TestCalificarReemplazaElPuntajeAnterior(t *testing.T) {
 	}
 }
 
+// Calificaciones simultáneas no se pisan (ADR-004, deuda del §8 de
+// ARCHITECTURE): 200 estudiantes califican a la vez, y 10 de ellos cambian su
+// puntaje también a la vez. Antes, cada uno recalculaba el promedio y lo
+// guardaba entero, y el último en guardar podía no incluir a los demás: con
+// el código anterior este test falló 1 de cada 20 corridas (ADR-007, act. 2026-12-07).
+func TestCalificacionesSimultaneasNoSePisan(t *testing.T) {
+	db := newDB(t)
+	repo, ctx := repository.New(db), context.Background()
+	s := newSummary("rating-" + newID())
+	if err := repo.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	const n = 200
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*n)
+	for i := range n {
+		wg.Go(func() {
+			if _, err := repo.Rate(ctx, s.ID, "u"+strconv.Itoa(i), 1+i%5, time.Now()); err != nil {
+				errs <- err
+			}
+		})
+	}
+	wg.Wait()
+	// Los 10 primeros pasan a 5, todos a la vez (RN-30).
+	for i := range 10 {
+		wg.Go(func() {
+			if _, err := repo.Rate(ctx, s.ID, "u"+strconv.Itoa(i), 5, time.Now()); err != nil {
+				errs <- err
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	want := 0
+	for i := range n {
+		if i < 10 {
+			want += 5
+		} else {
+			want += 1 + i%5
+		}
+	}
+	got, err := repo.Get(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Rating.Count != n || got.Rating.Sum != want || got.Rating.Average != float64(want)/n {
+		t.Errorf("rating = %+v, se esperaba count %d, suma %d, promedio %.3f", got.Rating, n, want, float64(want)/n)
+	}
+}
+
+// Un resumen calificado antes de guardar rating.sum la calcula del promedio y
+// la cantidad la primera vez que se lo califica.
+func TestCalificarUnResumenSinSuma(t *testing.T) {
+	db := newDB(t)
+	repo, ctx := repository.New(db), context.Background()
+	s := newSummary("rating-" + newID())
+	s.Rating = model.Rating{Average: 4.5, Count: 2} // como lo dejaba la versión anterior
+	if err := repo.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	r, err := repo.Rate(ctx, s.ID, "carla", 3, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Count != 3 || r.Sum != 12 || r.Average != 4 {
+		t.Errorf("rating = %+v, se esperaba count 3, suma 12, promedio 4", r)
+	}
+}
+
 func TestBusquedaSoloAprobadosConFiltrosYOrden(t *testing.T) {
 	db := newDB(t)
 	repo, search, ctx := repository.New(db), repository.NewSearch(db), context.Background()
@@ -321,7 +396,10 @@ func TestCalificarAvisaAlIndexador(t *testing.T) {
 	_ = repo.Moderate(ctx, s.ID, model.Moderation{To: model.StatusApproved, By: "a", At: time.Now().UTC(), Event: event(model.EventApproved)})
 
 	ratedAt := time.Now().UTC().Truncate(time.Millisecond)
-	if _, err := repo.Rate(ctx, s.ID, "ana", 4, ratedAt); err != nil {
+	// El correlationId lo puede elegir el cliente: uno que empieza con "$" no
+	// se tiene que leer como un campo del pipeline.
+	rateCtx := correlation.WithID(ctx, "$rating.sum")
+	if _, err := repo.Rate(rateCtx, s.ID, "ana", 4, ratedAt); err != nil {
 		t.Fatal(err)
 	}
 	got, err := repo.Get(ctx, s.ID)
@@ -342,6 +420,18 @@ func TestCalificarAvisaAlIndexador(t *testing.T) {
 	}
 	if _, ok := rated.Data["userId"]; ok {
 		t.Error("summary.rated no tiene que llevar quién calificó")
+	}
+	// El promedio y la cantidad del evento son los de la misma escritura.
+	var rr struct {
+		Average float64 `bson:"average"`
+		Count   int     `bson:"count"`
+	}
+	b, _ := bson.Marshal(rated.Data["rating"])
+	if err := bson.Unmarshal(b, &rr); err != nil || rr.Average != 4 || rr.Count != 1 {
+		t.Errorf("data.rating = %+v (%v); se esperaba promedio 4 y 1 voto", rr, err)
+	}
+	if rated.CorrelationID != "$rating.sum" {
+		t.Errorf("correlationId = %q; se esperaba el texto tal cual", rated.CorrelationID)
 	}
 
 	// Al publicarlo, el relay lo saca del outbox; los de moderación quedan marcados.

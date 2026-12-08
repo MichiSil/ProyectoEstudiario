@@ -59,8 +59,9 @@ func (m *Mongo) MarkPublished(ctx context.Context, p model.PendingEvent, at time
 // común del ADR-005 (3.2). Lo arma el repositorio, y no el service como los
 // de moderación, porque Rate tiene la misma firma en la caché
 // (internal/cached): así el evento se guarda en la misma escritura que el
-// promedio sin cambiar esa interfaz. data no lleva quién calificó.
-func ratedEvent(ctx context.Context, summaryID string, r model.Rating, at time.Time) model.OutboxEvent {
+// promedio sin cambiar esa interfaz. data no lleva quién calificó; el promedio
+// y la cantidad los completa addToRating con los que calcula (ratedEventExpr).
+func ratedEvent(ctx context.Context, summaryID string, at time.Time) model.OutboxEvent {
 	return model.OutboxEvent{
 		EventID:       model.NewEventID(),
 		EventType:     model.EventRated,
@@ -68,10 +69,33 @@ func ratedEvent(ctx context.Context, summaryID string, r model.Rating, at time.T
 		OccurredAt:    at,
 		Producer:      "forum-service",
 		CorrelationID: correlation.ID(ctx),
-		Data: map[string]any{
-			"summaryId": summaryID,
-			"rating":    map[string]any{"average": r.Average, "count": r.Count},
-			"ratedAt":   at,
-		},
+		Data:          map[string]any{"summaryId": summaryID, "ratedAt": at},
 	}
+}
+
+// ratedEventExpr es el evento como expresión de un pipeline de actualización:
+// data.rating sale de $rating.average y $rating.count, ya calculados en las
+// etapas anteriores. Todo lo demás va con $literal: en un pipeline, un texto
+// que empieza con "$" se leería como un campo, y el correlationId lo puede
+// elegir el cliente.
+func ratedEventExpr(ev model.OutboxEvent) bson.D {
+	lit := func(v any) bson.D { return bson.D{{Key: "$literal", Value: v}} }
+	doc := bson.D{
+		{Key: "eventId", Value: lit(ev.EventID)},
+		{Key: "eventType", Value: lit(ev.EventType)},
+		{Key: "eventVersion", Value: lit(ev.EventVersion)},
+		{Key: "occurredAt", Value: lit(ev.OccurredAt)},
+		{Key: "producer", Value: lit(ev.Producer)},
+	}
+	if ev.CorrelationID != "" {
+		doc = append(doc, bson.E{Key: "correlationId", Value: lit(ev.CorrelationID)})
+	}
+	return append(doc,
+		bson.E{Key: "data", Value: bson.D{
+			{Key: "summaryId", Value: lit(ev.Data["summaryId"])},
+			{Key: "rating", Value: bson.D{{Key: "average", Value: "$rating.average"}, {Key: "count", Value: "$rating.count"}}},
+			{Key: "ratedAt", Value: lit(ev.Data["ratedAt"])},
+		}},
+		bson.E{Key: "publishedAt", Value: nil},
+	)
 }

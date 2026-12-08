@@ -111,6 +111,12 @@ func New(svc *app.Service, studentID string) *mcp.Server {
 		for _, sub := range subjects {
 			names[sub.ID] = sub.Name
 		}
+		// Las fechas van en la zona del estudiante: en UTC, el modelo le decía
+		// "12 hs" a un examen de las 9 (lo mostró el agente de cmd/agente).
+		loc := time.UTC
+		if av, err := svc.Availability(ctx, studentID); err == nil && av.Location != nil {
+			loc = av.Location
+		}
 		now := time.Now()
 		out := listaExamenes{Examenes: []examen{}}
 		for _, e := range exams {
@@ -123,7 +129,7 @@ func New(svc *app.Service, studentID string) *mcp.Server {
 			}
 			out.Examenes = append(out.Examenes, examen{
 				ID: e.ID, MateriaID: e.SubjectID, Materia: names[e.SubjectID], Tipo: string(e.Type),
-				Fecha: e.StartsAt.Format(time.RFC3339), Temas: topics, Modalidad: string(e.Modality), EstadoPlan: string(e.PlanStatus),
+				Fecha: e.StartsAt.In(loc).Format(time.RFC3339), Temas: topics, Modalidad: string(e.Modality), EstadoPlan: string(e.PlanStatus),
 			})
 		}
 		sort.Slice(out.Examenes, func(i, j int) bool { return out.Examenes[i].Fecha < out.Examenes[j].Fecha })

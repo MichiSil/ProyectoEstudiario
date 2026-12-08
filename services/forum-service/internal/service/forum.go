@@ -45,7 +45,8 @@ func (s *Service) Rate(ctx context.Context, v Viewer, id string, score int) (mod
 	if score < 1 || score > 5 {
 		return model.Rating{}, &model.ValidationError{Fields: []model.FieldError{{Field: "score", Message: "tiene que ser un número entero de 1 a 5"}}}
 	}
-	doc, err := s.Get(ctx, v, id)
+	// Se lee de MongoDB y no de la caché: hace falta el autor (RN-29).
+	doc, err := s.load(ctx, v, id)
 	if err != nil {
 		return model.Rating{}, err
 	}
