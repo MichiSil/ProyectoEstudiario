@@ -1,6 +1,6 @@
 import { Link, NavLink } from 'react-router-dom'
 import clsx from 'clsx'
-import { ShieldCheck, UserRound } from 'lucide-react'
+import { Activity, ShieldCheck, UserRound } from 'lucide-react'
 import { NAV_ITEMS } from '@/app/nav'
 import { useSession } from '@/app/providers/SessionProvider'
 
@@ -37,13 +37,27 @@ export function Sidebar() {
       </ul>
 
       {user?.role === 'admin' && (
-        <Link
-          to="/foro?tab=moderacion"
-          className="mt-6 flex items-center gap-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2.5 text-[14.5px] font-medium text-accent-ink hover:border-accent"
-        >
-          <ShieldCheck size={18} />
-          Panel de admin
-        </Link>
+        <div className="mt-6 flex flex-col gap-1.5">
+          <Link
+            to="/foro?tab=moderacion"
+            className="flex items-center gap-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2.5 text-[14.5px] font-medium text-accent-ink hover:border-accent"
+          >
+            <ShieldCheck size={18} />
+            Panel de admin
+          </Link>
+          <NavLink
+            to="/admin/estado"
+            className={({ isActive }) =>
+              clsx(
+                'flex items-center gap-3 rounded-lg px-3 py-2.5 text-[14.5px] font-medium',
+                isActive ? 'bg-accent text-white shadow-[var(--shadow-sm)]' : 'text-muted hover:bg-surface-raised hover:text-ink',
+              )
+            }
+          >
+            <Activity size={18} />
+            Estado del sistema
+          </NavLink>
+        </div>
       )}
 
       <Link to="/configuracion" className="mt-auto flex items-center gap-2.5 border-t border-border/70 pt-4">

@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { Link } from 'react-router-dom'
-import { LogOut, ShieldCheck, UserRound } from 'lucide-react'
+import { Activity, LogOut, ShieldCheck, UserRound } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
@@ -37,15 +37,23 @@ function AdminSection() {
         </span>
         <div className="min-w-0">
           <h3 className="font-medium text-ink">Panel de administración</h3>
-          <p className="mt-0.5 text-sm text-muted">Revisá los resúmenes que subieron al foro: aprobalos, rechazalos con un motivo o eliminalos.</p>
+          <p className="mt-0.5 text-sm text-muted">Revisá los resúmenes que subieron al foro (aprobalos, rechazalos con un motivo o eliminalos) y el estado de los servicios.</p>
         </div>
       </div>
-      <Link to="/foro?tab=moderacion" className="mt-4 block">
-        <Button className="w-full sm:w-auto">
-          <ShieldCheck size={16} />
-          Abrir el panel de admin
-        </Button>
-      </Link>
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+        <Link to="/foro?tab=moderacion" className="block">
+          <Button className="w-full sm:w-auto">
+            <ShieldCheck size={16} />
+            Abrir el panel de admin
+          </Button>
+        </Link>
+        <Link to="/admin/estado" className="block">
+          <Button variant="secondary" className="w-full sm:w-auto">
+            <Activity size={16} />
+            Estado del sistema
+          </Button>
+        </Link>
+      </div>
     </Card>
   )
 }

@@ -14,6 +14,7 @@ import { PomodoroScreen } from '@/features/pomodoro/PomodoroScreen'
 import { SettingsScreen } from '@/features/settings/SettingsScreen'
 import { ForumScreen } from '@/features/forum/ForumScreen'
 import { SubjectMaterialTab } from '@/features/subjects/tabs/SubjectMaterialTab'
+import { SystemStatusScreen } from '@/features/admin/SystemStatusScreen'
 
 export default function App() {
   return (
@@ -35,6 +36,7 @@ export default function App() {
                 <Route path="foro" element={<ForumScreen />} />
                 <Route path="pomodoro" element={<PomodoroScreen />} />
                 <Route path="configuracion" element={<SettingsScreen />} />
+                <Route path="admin/estado" element={<SystemStatusScreen />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>
             </Routes>
