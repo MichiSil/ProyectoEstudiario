@@ -18,10 +18,13 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"github.com/MichiSil/ProyectoEstudiario/services/api-gateway/internal/auth"
 	"github.com/MichiSil/ProyectoEstudiario/services/api-gateway/internal/observability"
 	"github.com/MichiSil/ProyectoEstudiario/services/api-gateway/internal/proxy"
 	"github.com/MichiSil/ProyectoEstudiario/services/api-gateway/internal/ratelimit"
+	"github.com/MichiSil/ProyectoEstudiario/services/api-gateway/internal/status"
 )
 
 const (
@@ -30,6 +33,12 @@ const (
 	defaultPlannerURL = "http://localhost:8082"
 	defaultUsersURL   = "http://localhost:8081"
 	defaultForumURL   = "http://localhost:8083"
+	// notification-service no recibe pedidos del gateway: sólo se consulta su
+	// /health para el estado del sistema.
+	defaultNotificationURL = "http://localhost:8084"
+	defaultGrafanaURL      = "http://localhost:3000"
+	// AdminStatusPath es el estado de los servicios para el administrador.
+	AdminStatusPath = "/api/admin/status"
 )
 
 func main() {
@@ -81,6 +90,21 @@ func main() {
 	forumBalancer := proxy.NewBalancer("forum-service", forumTargets, logger)
 	logger.Info("instancias de forum-service", "count", len(forumTargets))
 
+	notificationURL := os.Getenv("NOTIFICATION_SERVICE_URL")
+	if notificationURL == "" {
+		notificationURL = defaultNotificationURL
+	}
+	notificationTarget, err := url.Parse(notificationURL)
+	if err != nil || notificationTarget.Host == "" {
+		logger.Error("NOTIFICATION_SERVICE_URL no es una URL válida", "url", notificationURL)
+		os.Exit(1)
+	}
+	grafanaURL := os.Getenv("GRAFANA_PUBLIC_URL")
+	if grafanaURL == "" {
+		grafanaURL = defaultGrafanaURL
+	}
+	statusChecker := newStatusChecker(usersTarget, plannerTarget, forumBalancer, notificationTarget, grafanaURL)
+
 	// Los JWT los firma users-service con este secreto compartido (HS256).
 	// Sin un secreto válido el gateway no arranca: nunca acepta pedidos sin validar.
 	verifier, err := auth.NewVerifier(os.Getenv("JWT_SECRET"))
@@ -130,7 +154,7 @@ func main() {
 		user:   ratelimit.New(ratelimit.FromEnv(os.Getenv("RATE_LIMIT_USER_PER_MIN"), ratelimit.DefaultUser)),
 		public: ratelimit.New(ratelimit.FromEnv(os.Getenv("RATE_LIMIT_PUBLIC_PER_MIN"), ratelimit.DefaultPublic)),
 	}
-	router := newRouter(verifier, logger, limits, planner, users, forum)
+	router := newRouter(verifier, logger, limits, planner, users, forum, statusChecker.Handler())
 
 	// Timeouts del servidor según el ADR-005: un cliente lento no retiene conexiones indefinidamente.
 	srv := &http.Server{
@@ -174,7 +198,10 @@ type limiters struct{ user, public *ratelimit.Limiter }
 // /api/planner/* exigen un JWT válido, igual que /api/forum/*, y tienen un
 // cupo por usuario, que se aplica después de validar el token. En las rutas
 // públicas igual se descarta la identidad que mande el cliente.
-func newRouter(verifier *auth.Verifier, logger *slog.Logger, limits limiters, planner, users, forum http.Handler) http.Handler {
+//
+// GET /api/admin/status (estado de los servicios) exige además el rol admin:
+// un estudiante recibe 403. Pasa por el mismo cupo por usuario.
+func newRouter(verifier *auth.Verifier, logger *slog.Logger, limits limiters, planner, users, forum, adminStatus http.Handler) http.Handler {
 	public := func(next http.Handler) http.Handler {
 		return auth.StripIdentity(limits.public.Middleware("publico", ratelimit.ByClientIP, logger, next))
 	}
@@ -188,7 +215,34 @@ func newRouter(verifier *auth.Verifier, logger *slog.Logger, limits limiters, pl
 	mux.Handle(proxy.UsersPrefix+"/", private(users))
 	mux.Handle(proxy.PlannerPrefix+"/", private(planner))
 	mux.Handle(proxy.ForumPrefix+"/", private(forum))
+	mux.Handle("GET "+AdminStatusPath, private(auth.RequireRole(auth.RoleAdmin, adminStatus)))
 	return mux
+}
+
+// newStatusChecker arma la consulta del estado de los servicios, en el orden en
+// que se muestran: users, planner, cada instancia de forum-service (con su
+// estado en la rotación) y notification-service.
+func newStatusChecker(users, planner *url.URL, forum *proxy.Balancer, notification *url.URL, grafanaURL string) *status.Checker {
+	targets := []status.Target{
+		{Name: "users-service", URL: users},
+		{Name: "planner-service", URL: planner},
+	}
+	for _, inst := range forum.Instances {
+		targets = append(targets, status.Target{
+			Name:       forum.Service,
+			URL:        inst.URL,
+			Instance:   inst.Label,
+			InRotation: inst.Healthy,
+		})
+	}
+	targets = append(targets, status.Target{Name: "notification-service", URL: notification})
+	return &status.Checker{
+		Self:       serviceName,
+		Targets:    targets,
+		GrafanaURL: grafanaURL,
+		// otelhttp: cada chequeo queda como span de la traza del pedido.
+		Client: &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
+	}
 }
 
 type healthResponse struct {

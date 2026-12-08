@@ -90,6 +90,18 @@ func (b *Balancer) report(inst *Instance, served string) {
 // Healthy dice si la instancia está en la rotación.
 func (i *Instance) Healthy() bool { return i.healthy.Load() }
 
+// Label es el nombre de la instancia que se muestra (métricas y estado del
+// sistema): el X-Instance de su /health (por ejemplo forum-service-2) o, hasta
+// conocerlo, su dirección.
+func (i *Instance) Label() string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.label != "" {
+		return i.label
+	}
+	return i.Name
+}
+
 // Balancer reparte los pedidos en round robin entre las instancias sanas y
 // saca de la rotación a las que no responden (ADR-012):
 //

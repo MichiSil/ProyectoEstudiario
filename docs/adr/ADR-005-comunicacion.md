@@ -342,3 +342,44 @@ La comunicación con el proveedor de otro grupo quedó en el [ADR-015](ADR-015-c
 Se guarda en el *outbox* en la misma actualización que el promedio (sección 3.3). A diferencia de los demás, el *relay* lo **saca del *outbox*** cuando RabbitMQ lo confirma, en lugar de marcar `publishedAt`: hay uno por calificación y no es historia del resumen. Sólo lo consume el indexador; notification-service y users-service no lo reciben porque sus colas no están enlazadas a esa *routing key*.
 
 **Con Solr caído** el indexador no gasta los reintentos: manda a `.retry` el mensaje que falló y deja de consumir hasta que Solr vuelve a responder, así los cambios esperan en la cola en lugar de terminar en la DLQ (ADR-006). La DLQ queda para lo que falla con Solr andando.
+
+## Actualización (2026-12-08): estado de los servicios para el administrador
+
+**Contexto.** En la defensa se marcó que el sistema mide su estado (métricas, alertas, chequeos de salud) pero nadie lo ve desde la aplicación: Grafana y Prometheus quedan fuera de la app y, en la nube, detrás de un túnel. El administrador necesita saber de un vistazo qué servicio está caído sin salir de Estudiario.
+
+**Decisión.** El api-gateway expone **`GET /api/admin/status`**, que arma él mismo consultando el `GET /health` de cada servicio. Es una **llamada síncrona nueva del gateway a los servicios**, que se suma al mapa de la sección 1:
+
+| Origen → destino | Tipo | Protocolo | Para qué |
+|---|---|---|---|
+| api-gateway → `/health` de users, planner, cada instancia de forum y notification | Síncrona | HTTP | Estado de los servicios para la pantalla *Estado del sistema* del administrador |
+
+| Aspecto | Cómo queda |
+|---|---|
+| Quién puede | Sólo el rol `admin`. El gateway valida el JWT (`401` sin token) y después el rol con `auth.RequireRole` (`403 FORBIDDEN` para un estudiante). El rol sale del token: lo que mande el cliente en `X-User-Role` se borra antes. Pasa por el cupo por usuario de la actualización del 2026-11-09. |
+| Qué consulta | Los `/health` en **paralelo**: users-service, planner-service, **cada instancia** de forum-service por su dirección (no a través del balanceo, para ver las dos) y notification-service (`NOTIFICATION_SERVICE_URL`, puerto 8084, que el gateway no usaba). |
+| Timeout | **2 s por chequeo**. Como van en paralelo, la respuesta tarda como mucho unos 2 s aunque un servicio esté colgado. |
+| Reintentos | **Ninguno.** Es una foto del momento: la pantalla vuelve a pedirla sola cada pocos segundos. |
+| Clasificación | `200` → `ok`; `503` con `status: degraded` → `degraded` (el servicio anda, su base no); sin conexión, timeout u otro código → `down`, con el motivo en `detail`. Para forum-service se suma `inRotation`, el estado que ya tiene el balanceador ([ADR-012](ADR-012-balanceo-de-carga.md)). |
+| Respuesta | Siempre `200` con `Cache-Control: no-store`: que un servicio esté caído es el dato, no un error del pedido. Incluye `grafanaUrl` (`GRAFANA_PUBLIC_URL`) para abrir el tablero del [ADR-011](ADR-011-observabilidad.md). |
+
+**Por qué en el gateway y no en un servicio nuevo.** El gateway ya conoce la dirección de cada servicio y el estado del balanceo del foro, y es el único componente que puede llegar a todos. No es lógica de negocio: no toca datos ni reglas del dominio, sólo lee los chequeos de salud que ya existían. Tampoco rompe la regla de que no hay llamadas síncronas *entre servicios propios*: los servicios siguen sin llamarse entre ellos.
+
+**Consecuencias.**
+
+- Un administrador ve el estado sin entrar a Grafana. Grafana sigue siendo el lugar para el detalle (tráfico, latencia, colas y alertas).
+- El estado es el del **momento** del pedido. Una caída de pocos segundos entre dos consultas puede no verse; para eso están las alertas.
+- `degraded` sólo refleja la base de datos de cada servicio, porque es lo que miran sus `/health`. Que Solr, RabbitMQ o el Club estén caídos se ve en Grafana, no en esta pantalla.
+- Cada consulta del administrador son cinco pedidos internos chicos. Con el cupo por usuario y la actualización cada pocos segundos, no pesa.
+
+**Validación** (sistema levantado con `docker compose up --build`, pidiendo por el frontend en `localhost:5173/api/...`):
+
+| Prueba | Resultado |
+|---|---|
+| Admin, todo arriba | `200`, los seis componentes `ok`, las dos instancias del foro con `inRotation: true` |
+| Estudiante / sin token | `403 FORBIDDEN` / `401` |
+| `docker compose stop forum-service-2` | `forum-service-2`: `down`, "no se pudo conectar", `inRotation: false`; respuesta en 66 ms |
+| `docker compose stop postgres` | users-service y planner-service `degraded`, "la base no responde"; el foro y notification `ok` |
+| `docker compose pause notification-service` (colgado) | Respuesta `200` en 2,0 s, notification-service `down`, "no respondió en 2 s"; ningún `5xx` en el gateway |
+| Todo de vuelta | Los seis `ok` otra vez, sin reiniciar el gateway |
+
+Los tests del gateway (`internal/status` y `cmd/api-gateway`) cubren la clasificación de cada caso, el orden, que un servicio colgado no frene a los demás, el `401`, el `403` aunque el cliente mande `X-User-Role: admin`, y el `405` para otros métodos.

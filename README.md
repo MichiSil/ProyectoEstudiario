@@ -694,6 +694,26 @@ Para ver las métricas crudas de un servicio sin Prometheus, desde la red de Doc
 docker compose exec prometheus wget -qO- http://forum-service:9100/metrics | grep ^forum_
 ```
 
+### Estado del sistema (administrador)
+
+El api-gateway expone **`GET /api/admin/status`**, sólo para el rol `admin`: sin token responde `401` y con un token de estudiante, `403 FORBIDDEN`. Es lo que consume la pantalla *Estado del sistema* del frontend. El gateway consulta en paralelo el `GET /health` de users-service, planner-service, cada instancia de forum-service y notification-service, con **2 s** por chequeo, y responde siempre `200` (con `Cache-Control: no-store`), aunque haya servicios caídos:
+
+| Estado | Cuándo |
+|---|---|
+| `ok` | El servicio respondió `200` |
+| `degraded` | Respondió `503` con `status: degraded`: el servicio anda, pero su base no responde |
+| `down` | No se pudo conectar, no respondió en 2 s o respondió otro código; el motivo va en `detail` |
+
+Cada instancia de forum-service trae además `inRotation`, el estado que tiene en el balanceador ([ADR-012](docs/adr/ADR-012-balanceo-de-carga.md)), y la respuesta incluye `grafanaUrl`, el link a Grafana (`GRAFANA_PUBLIC_URL`; en local, http://localhost:3000). La decisión está en el [ADR-005](docs/adr/ADR-005-comunicacion.md#actualización-2026-12-08-estado-de-los-servicios-para-el-administrador).
+
+Para probarlo sin la pantalla, con un token de administrador en `$ADMIN_TOKEN` (por ejemplo, el de una cuenta de `ADMIN_EMAILS`):
+
+```bash
+curl -s http://localhost:8080/api/admin/status -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+Con `docker compose stop forum-service-2`, esa instancia pasa a `down` con `inRotation: false`; con `docker compose stop postgres`, users-service y planner-service pasan a `degraded`.
+
 ### Jornada de fallas
 
 El 10/11 se provocaron, con tráfico constante, cuatro caídas: una instancia de forum-service, el Club de Beneficios, Solr y PostgreSQL. Qué pasó, el impacto y las acciones: [`docs/POSTMORTEM.md`](docs/POSTMORTEM.md). Para repetirla, [`tests/fallas/sonda.js`](tests/fallas/sonda.js) hace de estudiante (10 pedidos por segundo por el gateway) y anota cada respuesta; los comandos están al final del POSTMORTEM. Lo principal:

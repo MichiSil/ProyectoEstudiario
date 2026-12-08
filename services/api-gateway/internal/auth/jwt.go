@@ -131,6 +131,20 @@ func Require(v *Verifier, logger *slog.Logger, next http.Handler) http.Handler {
 	}))
 }
 
+// RequireRole deja pasar sólo los pedidos cuyo rol es role. Va siempre detrás de
+// Require, que completa X-User-Role desde el token después de borrar el que
+// mande el cliente: el rol no se puede falsificar. Si no coincide, responde 403
+// FORBIDDEN sin llamar a next.
+func RequireRole(role string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(UserRoleHeader) != role {
+			forbidden(w, r, "esta operación es sólo para el rol "+role)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func bearerToken(r *http.Request) (string, bool) {
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
@@ -151,6 +165,20 @@ func unauthenticated(w http.ResponseWriter, r *http.Request, detail string) {
 		"status":        http.StatusUnauthorized,
 		"detail":        detail,
 		"code":          "UNAUTHENTICATED",
+		"correlationId": observability.CorrelationID(r.Context()),
+	})
+}
+
+// forbidden responde 403 en formato Problem Details (ADR-005, 2.2).
+func forbidden(w http.ResponseWriter, r *http.Request, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type":          "about:blank",
+		"title":         "Sin permiso",
+		"status":        http.StatusForbidden,
+		"detail":        detail,
+		"code":          "FORBIDDEN",
 		"correlationId": observability.CorrelationID(r.Context()),
 	})
 }

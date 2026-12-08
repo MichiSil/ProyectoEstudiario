@@ -1,15 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/MichiSil/ProyectoEstudiario/services/api-gateway/internal/auth"
+	"github.com/MichiSil/ProyectoEstudiario/services/api-gateway/internal/proxy"
 	"github.com/MichiSil/ProyectoEstudiario/services/api-gateway/internal/ratelimit"
 )
 
@@ -22,7 +26,7 @@ func testRouter(t *testing.T, planner http.Handler) http.Handler {
 		t.Fatal(err)
 	}
 	limits := limiters{user: ratelimit.New(ratelimit.DefaultUser), public: ratelimit.New(ratelimit.DefaultPublic)}
-	return newRouter(v, slog.New(slog.NewJSONHandler(io.Discard, nil)), limits, planner, http.NotFoundHandler(), http.NotFoundHandler())
+	return newRouter(v, slog.New(slog.NewJSONHandler(io.Discard, nil)), limits, planner, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler())
 }
 
 func TestHealthRespondeOK(t *testing.T) {
@@ -96,7 +100,7 @@ func TestRegistroYLoginSonPublicosYNoAceptanIdentidadDelCliente(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := newRouter(v, slog.New(slog.NewJSONHandler(io.Discard, nil)), limiters{user: ratelimit.New(ratelimit.DefaultUser), public: ratelimit.New(ratelimit.DefaultPublic)}, http.NotFoundHandler(), users, http.NotFoundHandler())
+	router := newRouter(v, slog.New(slog.NewJSONHandler(io.Discard, nil)), limiters{user: ratelimit.New(ratelimit.DefaultUser), public: ratelimit.New(ratelimit.DefaultPublic)}, http.NotFoundHandler(), users, http.NotFoundHandler(), http.NotFoundHandler())
 
 	for _, path := range []string{"/api/users/register", "/api/users/login"} {
 		req := httptest.NewRequest(http.MethodPost, path, nil)
@@ -121,7 +125,7 @@ func TestMeExigeJWTYUsaLaIdentidadDelToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := newRouter(v, slog.New(slog.NewJSONHandler(io.Discard, nil)), limiters{user: ratelimit.New(ratelimit.DefaultUser), public: ratelimit.New(ratelimit.DefaultPublic)}, http.NotFoundHandler(), users, http.NotFoundHandler())
+	router := newRouter(v, slog.New(slog.NewJSONHandler(io.Discard, nil)), limiters{user: ratelimit.New(ratelimit.DefaultUser), public: ratelimit.New(ratelimit.DefaultPublic)}, http.NotFoundHandler(), users, http.NotFoundHandler(), http.NotFoundHandler())
 
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/users/me", nil))
@@ -153,7 +157,7 @@ func TestLoginTieneCupoPorIP(t *testing.T) {
 	calls := 0
 	users := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ })
 	limits := limiters{user: ratelimit.New(ratelimit.DefaultUser), public: ratelimit.New(ratelimit.Rate{PerMinute: 20, Burst: 3})}
-	router := newRouter(v, slog.New(slog.NewJSONHandler(io.Discard, nil)), limits, http.NotFoundHandler(), users, http.NotFoundHandler())
+	router := newRouter(v, slog.New(slog.NewJSONHandler(io.Discard, nil)), limits, http.NotFoundHandler(), users, http.NotFoundHandler(), http.NotFoundHandler())
 
 	login := func(ip string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/users/login", nil)
@@ -173,5 +177,109 @@ func TestLoginTieneCupoPorIP(t *testing.T) {
 	}
 	if calls != 4 {
 		t.Fatalf("users-service recibió %d pedidos, quería 4", calls)
+	}
+}
+
+// TestEstadoDelSistemaSoloParaAdmin: GET /api/admin/status exige JWT y rol
+// admin. Un estudiante no lo consigue ni mandando X-User-Role: admin.
+func TestEstadoDelSistemaSoloParaAdmin(t *testing.T) {
+	llamadas := 0
+	estado := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llamadas++
+		w.WriteHeader(http.StatusOK)
+	})
+	v, err := auth.NewVerifier(testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := limiters{user: ratelimit.New(ratelimit.DefaultUser), public: ratelimit.New(ratelimit.DefaultPublic)}
+	router := newRouter(v, slog.New(slog.NewJSONHandler(io.Discard, nil)), limits,
+		http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), estado)
+
+	pedir := func(token, rolFalso string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, AdminStatusPath, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if rolFalso != "" {
+			req.Header.Set(auth.UserRoleHeader, rolFalso)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := pedir("", auth.RoleAdmin); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("sin token: status = %d, se esperaba 401", rec.Code)
+	}
+
+	estudiante, err := auth.Sign(testSecret, "estudiante-1", auth.RoleStudent, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := pedir(estudiante, auth.RoleAdmin)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("estudiante: status = %d, se esperaba 403", rec.Code)
+	}
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil || problem.Code != "FORBIDDEN" {
+		t.Fatalf("estudiante: cuerpo = %s, se esperaba code FORBIDDEN", rec.Body.String())
+	}
+
+	admin, err := auth.Sign(testSecret, "admin-1", auth.RoleAdmin, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := pedir(admin, ""); rec.Code != http.StatusOK {
+		t.Fatalf("admin: status = %d, se esperaba 200", rec.Code)
+	}
+	if llamadas != 1 {
+		t.Fatalf("el estado se consultó %d veces; sólo tenía que llegar el pedido del admin", llamadas)
+	}
+
+	// Sólo GET.
+	req := httptest.NewRequest(http.MethodPost, AdminStatusPath, nil)
+	req.Header.Set("Authorization", "Bearer "+admin)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST: status = %d, se esperaba 405", rec.Code)
+	}
+}
+
+// TestEstadoDelSistemaArmaLosServiciosEnOrden: el checker que arma main incluye
+// cada instancia de forum-service con su estado en la rotación.
+func TestEstadoDelSistemaArmaLosServiciosEnOrden(t *testing.T) {
+	sano := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer sano.Close()
+	u, _ := url.Parse(sano.URL)
+
+	forum := proxy.NewBalancer("forum-service", []*url.URL{u, u}, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	forum.MarkDown(forum.Instances[1], errors.New("prueba"))
+
+	c := newStatusChecker(u, u, forum, u, "http://localhost:3000")
+	got := c.Check(context.Background())
+
+	nombres := []string{"api-gateway", "users-service", "planner-service", "forum-service", "forum-service", "notification-service"}
+	if len(got.Services) != len(nombres) {
+		t.Fatalf("servicios = %d, se esperaban %d", len(got.Services), len(nombres))
+	}
+	for i, n := range nombres {
+		if got.Services[i].Name != n {
+			t.Errorf("servicio %d = %q, se esperaba %q", i, got.Services[i].Name, n)
+		}
+	}
+	if r := got.Services[3].InRotation; r == nil || !*r {
+		t.Errorf("forum 1 tiene que estar en la rotación: %v", r)
+	}
+	if r := got.Services[4].InRotation; r == nil || *r {
+		t.Errorf("forum 2 tiene que estar fuera de la rotación: %v", r)
+	}
+	if got.GrafanaURL != "http://localhost:3000" {
+		t.Errorf("grafanaUrl = %q", got.GrafanaURL)
 	}
 }
