@@ -135,6 +135,8 @@ Para detenerlo:
 docker compose down         # agregar -v para borrar también los datos locales
 ```
 
+**Operar y probar la API.** La [guía de operación](docs/OPERACION.md) explica dónde mirar logs, trazas, colas y métricas, cómo seguir un pedido de punta a punta y cómo darle una clave a un consumidor nuevo. La colección de Postman, con un entorno para local y otro para la nube, está en [`docs/postman/`](docs/postman/).
+
 ### Puertos y URLs
 
 | Componente | URL local | Para qué |
