@@ -1,6 +1,6 @@
 # Arquitectura de Estudiario
 
-> Versión de la presentación final (noviembre de 2026). Se actualizó en cada entrega junto con el código. Las decisiones que lo justifican están en [`docs/adr/`](adr/), y las limitaciones que aceptamos, en la [sección 8](#8-limitaciones-conocidas-y-deuda-técnica).
+> Versión posterior a la defensa (diciembre de 2026): suma la indexación de la búsqueda por eventos, el agente por MCP, el promedio de calificaciones atómico y la vigencia nueva de la caché. Se actualizó en cada entrega junto con el código. Las decisiones que lo justifican están en [`docs/adr/`](adr/), y las limitaciones que aceptamos, en la [sección 8](#8-limitaciones-conocidas-y-deuda-técnica).
 
 ## 1. Descripción general
 
@@ -18,10 +18,10 @@ Todo el sistema se levanta localmente con `docker compose up --build` (ver el [R
 | Componente | Responsabilidad | Tecnología |
 |---|---|---|
 | **frontend** | Interfaz web: centraliza toda la interacción del estudiante y del administrador. Sólo habla con el api-gateway. | React + TypeScript (Vite) |
-| **api-gateway** | Punto de entrada único: valida el JWT, enruta cada request al servicio correspondiente, aplica límites de tráfico y propaga el identificador de correlación. No tiene lógica de negocio. | Go |
+| **api-gateway** | Punto de entrada único: valida el JWT, enruta cada request al servicio correspondiente, aplica límites de tráfico y propaga el identificador de correlación. Reparte los pedidos al foro entre sus dos instancias y le muestra al administrador el estado de cada servicio. No tiene lógica de negocio. | Go |
 | **users-service** | Registro, inicio de sesión, emisión del JWT y roles (`estudiante` / `admin`). Vincula la cuenta del estudiante con el **Club de Beneficios del Grupo 1** y le acredita puntos cuando se aprueba un resumen suyo ([ADR-015](adr/ADR-015-club-de-beneficios.md)). Crea las cuentas de los autores de documentos de la agencia de viajes. | Go + PostgreSQL |
-| **planner-service** | Materias del estudiante y su dificultad, calendario de exámenes y entregas, disponibilidad horaria, generación del plan de estudio con el agente de IA, **confirmación del plan** (acción principal) y seguimiento de sesiones. | Go + PostgreSQL |
-| **forum-service** | Publicación de resúmenes, **moderación** (aprobar / rechazar / eliminar), calificaciones, búsqueda indexada de resúmenes aprobados y caché del listado. Guarda el PDF de cada resumen. Publica los eventos de moderación. Expone la **capacidad publicada para el Grupo 4: registro y consulta de documentos** ([ADR-014](adr/ADR-014-contrato-documentos.md)) Corre en **dos instancias** detrás del balanceo de carga. | Go + MongoDB + MinIO + Apache Solr + Memcached |
+| **planner-service** | Materias del estudiante y su dificultad, calendario de exámenes y entregas, disponibilidad horaria, generación del plan de estudio con el agente de IA, **confirmación del plan** (acción principal) y seguimiento de sesiones. Expone un **servidor MCP** (`/api/planner/mcp`) para que un agente consulte las materias y los exámenes del estudiante y proponga planes, sin poder confirmarlos. | Go + PostgreSQL |
+| **forum-service** | Publicación de resúmenes, **moderación** (aprobar / rechazar / eliminar), calificaciones, búsqueda indexada de resúmenes aprobados y caché del listado y del detalle. Guarda el PDF de cada resumen. Publica los eventos de moderación y de calificación, y su **indexador** los consume para mantener al día el índice de Solr. Expone la **capacidad publicada para el Grupo 4: registro y consulta de documentos** ([ADR-014](adr/ADR-014-contrato-documentos.md)). Corre en **dos instancias** detrás del balanceo de carga. | Go + MongoDB + MinIO + Apache Solr + Memcached |
 | **notification-service** | Consume los eventos de moderación y le envía el mail al autor exactamente una vez. Trata los mensajes que no se pueden procesar. | Go + MongoDB |
 
 La organización interna de cada servicio (planner-service hexagonal; forum-service, users-service y notification-service por capas) está en el [ADR-002](adr/ADR-002-arquitectura-interna.md).
@@ -36,7 +36,7 @@ Cada entidad tiene **un único servicio dueño**, que es el único que la escrib
 |---|---|---|
 | users-service | Usuarios, hash de contraseñas, roles, vinculación con el Club, puntos pendientes de acreditar y eventos ya procesados | PostgreSQL (base `users`) |
 | planner-service | Materias, dificultad, exámenes y eventos del calendario, disponibilidad semanal, planes de estudio, sesiones, claves de idempotencia de las confirmaciones | PostgreSQL (base `planner`) |
-| forum-service | Resúmenes y documentos externos con su estado de moderación, calificaciones, eventos pendientes de publicar (*outbox*), claves de idempotencia de la capacidad `/v1` | MongoDB (base `forum`) |
+| forum-service | Resúmenes y documentos externos con su estado de moderación, calificaciones (con su suma y cantidad, para el promedio), eventos pendientes de publicar (*outbox*), claves de idempotencia de la capacidad `/v1` | MongoDB (base `forum`) |
 | forum-service (archivos) | PDF de cada resumen (privado) y PDF de los documentos de sistemas externos (público, [ADR-014](adr/ADR-014-contrato-documentos.md)) | MinIO (buckets `summaries` y `public-documents`) |
 | forum-service (derivados) | Índice de búsqueda de resúmenes aprobados; caché del listado y del detalle | Apache Solr; Memcached |
 | notification-service | Registro de notificaciones enviadas (para no enviar dos veces el mismo mail) | MongoDB (base `notifications`) |
@@ -56,6 +56,8 @@ El detalle de por qué se eligió cada almacenamiento está en el [ADR-003](adr/
 | planner-service → proveedor de IA | Generar el plan de estudio |
 | users-service → Club de Beneficios del Grupo 1 | Vincular la cuenta y acreditar los puntos del autor cuando se aprueba su resumen ([ADR-015](adr/ADR-015-club-de-beneficios.md)) |
 | sistema del Grupo 4 → forum-service | Consumir nuestra capacidad: registrar y consultar documentos ([ADR-014](adr/ADR-014-contrato-documentos.md)) |
+| agente de IA (cliente MCP) → api-gateway → planner-service | Consultar materias y exámenes y proponer planes por MCP, con el JWT del estudiante (`services/planner-service/cmd/agente`, SPEC 10.1) |
+| api-gateway → `/health` de cada servicio | Pantalla *Estado del sistema* del administrador ([ADR-005](adr/ADR-005-comunicacion.md), [ADR-011](adr/ADR-011-observabilidad.md)) |
 
 - **No hay llamadas síncronas entre servicios propios**, así se evitan cadenas que sumen latencia y propaguen fallas.
 - Toda llamada saliente tiene **timeout** y sólo se **reintentan** operaciones idempotentes ante errores transitorios.
@@ -66,15 +68,17 @@ El detalle de por qué se eligió cada almacenamiento está en el [ADR-003](adr/
 
 | Evento | Publica | Consume | Efecto |
 |---|---|---|---|
-| `summary.approved` | forum-service | notification-service, users-service, indexador | Mail al autor; 50 puntos en el Club de Beneficios; el resumen entra al índice |
+| `summary.approved` | forum-service | notification-service, users-service, indexador del foro | Mail al autor; 50 puntos en el Club de Beneficios; el resumen entra al índice |
 | `summary.rejected` | forum-service | notification-service | Mail al autor con el motivo |
-| `summary.deleted` | forum-service | indexador | El resumen sale del índice |
+| `summary.deleted` | forum-service | indexador del foro | El resumen sale del índice |
+| `summary.rated` | forum-service | indexador del foro | El promedio nuevo llega al filtro y al orden de la búsqueda |
 | `document.external-registered` | forum-service | users-service | Cuenta y contraseña por mail para el autor de una guía de la agencia |
 
-- forum-service guarda el evento junto con el cambio de estado (*outbox*) y lo publica después, así no se pierde aunque RabbitMQ esté caído.
+- forum-service guarda el evento junto con el cambio de estado (*outbox*) y lo publica después, así no se pierde aunque RabbitMQ esté caído. `summary.rated` se saca del *outbox* cuando RabbitMQ lo confirma, porque hay uno por calificación.
+- **Indexación por eventos.** El indexador de forum-service consume la cola `forum.search-indexer`; las dos instancias compiten por los mensajes. Por cada evento relee el resumen en MongoDB y lo agrega o lo saca de Solr, así un evento repetido o fuera de orden deja el índice igual. Normalmente un cambio se ve en la búsqueda en menos de 10 s. Si Solr se cae, el indexador deja de consumir y los cambios esperan en la cola hasta que vuelve. Una reconciliación al arrancar y cada 15 min corrige lo que se haya escapado ([ADR-006](adr/ADR-006-busqueda.md#actualización-2026-12-07-la-indexación-vuelve-a-ser-por-eventos)).
 - Los consumidores son **idempotentes**: notification-service registra el `eventId` antes de enviar; users-service guarda los puntos con una clave única por resumen y los eventos ya procesados. Con dos instancias del foro, un mismo evento puede llegar dos veces, y no tiene efecto.
-- Los mensajes que fallan se reintentan con espera y, si no se pueden procesar, van a una **dead letter queue** propia de cada cola (`notifications.dlq`, `users.benefits.dlq`, `users.external-authors.dlq`).
-- Cada servicio entra a RabbitMQ con su propio usuario, que sólo puede publicar o leer lo suyo.
+- Los mensajes que fallan se reintentan con espera y, si no se pueden procesar, van a una **dead letter queue** propia de cada cola (`notifications.dlq`, `users.benefits.dlq`, `users.external-authors.dlq`, `forum.search-indexer.dlq`).
+- Cada servicio entra a RabbitMQ con su propio usuario, que sólo puede publicar o leer lo suyo (forum-service publica en `forum.events` y lee sólo `forum.search-indexer`).
 
 Los valores concretos de timeouts, reintentos y formato de eventos están en el [ADR-005](adr/ADR-005-comunicacion.md).
 
@@ -158,13 +162,16 @@ flowchart TB
     mail["<b>Servidor de mail</b><br/>[Sistema externo]"]
     grupoConsumidor["<b>Grupo 4: Agencia de viajes</b><br/>[Sistema externo]"]
     grupoProveedor["<b>Grupo 1: programa de beneficios</b><br/>[Sistema externo]"]
+    agente["<b>Agente de IA</b><br/>[Cliente MCP]<br/>Opera en nombre del estudiante"]
 
     estudiante -- "Usa [HTTPS]" --> frontend
+    estudiante -- "Le pide un plan" --> agente
+    agente -- "MCP [HTTPS, JWT]" --> gateway
     admin -- "Usa [HTTPS]" --> frontend
     frontend -- "API REST [HTTPS/JSON]" --> gateway
 
     gateway -- "[HTTP/JSON]" --> users
-    gateway -- "[HTTP/JSON]" --> planner
+    gateway -- "[HTTP/JSON y MCP]" --> planner
     gateway -- "Balanceo round robin<br/>[HTTP/JSON]" --> forum
 
     users -- "Lee/escribe [SQL]" --> usersDb
@@ -178,7 +185,7 @@ flowchart TB
     forum -- "Cache-aside" --> cache
     forum -- "Guarda y lee PDFs [S3 API]" --> files
     forum -- "Publica summary.* [AMQP]" --> rabbit
-    rabbit -- "Indexador: consume summary.approved / deleted [AMQP]" --> forum
+    rabbit -- "Indexador: cola forum.search-indexer<br/>summary.approved / deleted / rated [AMQP]" --> forum
 
     rabbit -- "Consume summary.approved / rejected [AMQP]" --> notification
     rabbit -- "Consume summary.approved y document.external-registered [AMQP]" --> users
@@ -192,7 +199,7 @@ flowchart TB
     class estudiante,admin person
     class frontend,gateway,users,planner,forum,notification container
     class usersDb,plannerDb,forumDb,notifDb,solr,cache,files,rabbit store
-    class ia,mail,grupoConsumidor,grupoProveedor external
+    class ia,mail,grupoConsumidor,grupoProveedor,agente external
 ```
 
 **Cómo leerlo**
@@ -201,7 +208,8 @@ flowchart TB
 - El **sistema del Grupo 4** entra directo a forum-service (el servicio dueño de los documentos), con su API key, sin pasar por el api-gateway. El frontend propio no participa de esa comunicación.
 - **users-service** es el que llama al **Club de Beneficios del Grupo 1**: los puntos son del usuario y la vinculación con el Club es un dato de su cuenta. Se entera de la aprobación por el evento `summary.approved`, así la moderación no espera al Club ([ADR-015](adr/ADR-015-club-de-beneficios.md)).
 - **forum-service** aparece una sola vez, pero corre en **dos instancias**: el api-gateway reparte los pedidos entre ellas (ver *Balanceo de carga* en la sección 4).
-- La flecha de RabbitMQ hacia forum-service es el **indexador**, un componente interno del foro que consume sus propios eventos para mantener actualizado el índice de Solr. No es una comunicación con otro servicio.
+- La flecha de RabbitMQ hacia forum-service es el **indexador**, un componente interno del foro que consume sus propios eventos (`summary.approved`, `summary.deleted` y `summary.rated`) de la cola `forum.search-indexer` para mantener actualizado el índice de Solr. No es una comunicación con otro servicio.
+- El **agente de IA** entra por el api-gateway con el JWT del estudiante, igual que el frontend, y usa las herramientas MCP de planner-service (`listar_materias`, `listar_examenes`, `proponer_plan`). Sólo ve los datos de ese estudiante y no puede confirmar: la propuesta la confirma el estudiante desde la app.
 - **Solr** y **Memcached** son almacenes derivados: si se pierden, se reconstruyen desde MongoDB.
 
 ## 6. Despliegue
@@ -209,7 +217,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     internet(("Internet")) -- "HTTPS 443" --> caddy["<b>Caddy</b><br/>HTTPS automático"]
-    subgraph vm["VM de Azure (Standard_B2s) · docker compose"]
+    subgraph vm["VM de Azure (2 vCPU, 4 GB) · docker compose"]
         caddy -- "/v1/*" --> forum1["forum-service-1"]
         caddy -- "/v1/*" --> forum2["forum-service-2"]
         caddy -- "resto" --> frontend["frontend (nginx)"]
@@ -219,8 +227,8 @@ flowchart LR
     end
 ```
 
-- En la nube corre el **mismo `docker compose`** que en local, en una máquina virtual de Azure, con [Caddy](https://caddyserver.com) como única puerta de entrada y certificado HTTPS automático. Sólo están abiertos los puertos 22, 80 y 443: ninguna base ni servicio interno se publica.
-- Caddy manda `/v1/*` (la capacidad para el Grupo 4) directo a las dos instancias de forum-service, y todo lo demás al frontend, que reenvía `/api` al api-gateway.
+- En la nube corre el **mismo `docker compose`** que en local (sin los mocks de Prism, que sólo se usan para probar), en una máquina virtual de Azure de 2 vCPU y 4 GB, con [Caddy](https://caddyserver.com) como única puerta de entrada y certificado HTTPS automático. Sólo están abiertos los puertos 22, 80 y 443: ninguna base ni servicio interno se publica.
+- Caddy manda `/v1/*` (la capacidad para el Grupo 4) directo a las dos instancias de forum-service, `/grafana/` a Grafana (con su login) y todo lo demás al frontend, que reenvía `/api` al api-gateway.
 - Los secretos se generan al preparar la VM y viven sólo en su `.env`. El paso a paso está en [`deploy/azure/README.md`](../deploy/azure/README.md).
 - En local, todo se levanta con un solo comando: `docker compose up --build` ([README](../README.md#cómo-levantar-el-sistema)).
 
@@ -244,8 +252,8 @@ Lo que sabemos que el sistema no resuelve, o resuelve a medias, y aceptamos para
 
 | Limitación | Impacto | Por qué se acepta | ADR |
 |---|---|---|---|
-| **El promedio de calificaciones puede quedar desfasado.** Calificar guarda la calificación y después recalcula el promedio en otro paso; dos calificaciones simultáneas pueden pisarse el recálculo. | El promedio mostrado puede no incluir una calificación hasta la siguiente. Ninguna calificación se pierde (índice único sobre `ratings`). | Es poco probable con el volumen del foro. **Deuda:** pasar a `$inc` atómico sobre suma y cantidad. | [004](adr/ADR-004-concurrencia.md) |
-| **Búsqueda y caché eventualmente consistentes.** Solr y Memcached se actualizan después de MongoDB. | Un resumen aprobado tarda hasta 1 minuto en aparecer en la búsqueda; el orden por calificación, hasta 5 minutos. El listado cacheado puede tener hasta 60 s de atraso y el detalle, hasta 10 min. | Son copias derivadas, se reconstruyen desde MongoDB y el atraso está acotado. | [006](adr/ADR-006-busqueda.md), [007](adr/ADR-007-cache.md) |
+| **Búsqueda y caché eventualmente consistentes.** Solr y Memcached se actualizan después de MongoDB. | Un aprobado, un eliminado o una calificación nueva tardan normalmente menos de 10 s en verse en la búsqueda (se acepta hasta 1 minuto); con Solr caído, hasta que vuelve. Un evento que termina en la DLQ se corrige en la reconciliación, hasta 15 min. El listado cacheado puede tener hasta 60 s de atraso y el detalle, hasta 5 min (aprobar, eliminar y calificar lo invalidan en el momento). | Son copias derivadas, se reconstruyen desde MongoDB y el atraso está acotado y medido. | [006](adr/ADR-006-busqueda.md), [007](adr/ADR-007-cache.md) |
+| **La búsqueda depende del *relay* y de RabbitMQ.** | Si RabbitMQ está caído, los cambios no llegan a Solr hasta que vuelve o hasta la reconciliación (15 min). Si dos eventos del mismo resumen se procesan a la vez en las dos instancias, la escritura más vieja puede quedar última en Solr. | La búsqueda nunca muestra lo que en MongoDB no está aprobado (cada página se arma desde MongoDB) y la reconciliación lo corrige. | [006](adr/ADR-006-busqueda.md) |
 | **Subir un resumen escribe en MinIO y en MongoDB sin una transacción común.** | Puede quedar un PDF huérfano (nunca un resumen sin PDF). | Un proceso periódico limpia los huérfanos. | [003](adr/ADR-003-persistencia.md) |
 | **Entrega de eventos "al menos una vez".** | Con dos instancias del foro, un evento puede publicarse dos veces. En una ventana mínima, un mail puede mandarse dos veces. | Todos los consumidores son idempotentes; se prefiere duplicar un mail antes que perderlo. | [005](adr/ADR-005-comunicacion.md) |
 | **Las altas comunes no son idempotentes** (crear una materia, subir un resumen). | Un doble clic puede crear dos. | Sólo la confirmación del plan y el registro de documentos externos llevan `Idempotency-Key`, porque duplicarlos sí tiene consecuencias. | [005](adr/ADR-005-comunicacion.md) |
@@ -254,7 +262,7 @@ Lo que sabemos que el sistema no resuelve, o resuelve a medias, y aceptamos para
 
 | Limitación | Impacto | Por qué se acepta | ADR |
 |---|---|---|---|
-| **PostgreSQL, MongoDB, RabbitMQ y Solr tienen una sola instancia.** | Si se cae PostgreSQL, planner y users responden `503` hasta que vuelva (sin reiniciar nada). Si se cae Solr, sólo la búsqueda. Si se cae RabbitMQ, los eventos esperan en el *outbox*. | Replicarlos excede el alcance y el presupuesto. Cada caída está acotada y probada. | [010](adr/ADR-010-resiliencia.md) |
+| **PostgreSQL, MongoDB, RabbitMQ y Solr tienen una sola instancia.** | Si se cae PostgreSQL, planner y users responden `503` hasta que vuelva (sin reiniciar nada). Si se cae Solr, sólo la búsqueda por texto: el listado sale de MongoDB y los cambios esperan en la cola del indexador. Si se cae RabbitMQ, los eventos esperan en el *outbox*. | Replicarlos excede el alcance y el presupuesto. Cada caída está acotada y probada. | [010](adr/ADR-010-resiliencia.md) |
 | **Una sola VM en la nube.** | Si la VM se cae, se cae todo el sistema publicado, incluida la capacidad del Grupo 4. | Es lo que permite el crédito de estudiante. | [013](adr/ADR-013-capacidad-y-costos.md) |
 | **Los mails que superan los reintentos quedan en la DLQ.** | Si el servidor de mail está caído más de unos 10 minutos, esos mails no se mandan solos al volver. | Hay que reinyectarlos a mano desde RabbitMQ. Los **puntos del Club**, en cambio, no dependen de la DLQ: un barrido los acredita solo. | [005](adr/ADR-005-comunicacion.md), [015](adr/ADR-015-club-de-beneficios.md) |
 | **El estado de los *circuit breakers* vive en memoria de cada instancia.** | Con varias instancias, cada una abre su propio circuito. | Para el volumen esperado no cambia el resultado. | [010](adr/ADR-010-resiliencia.md) |
@@ -274,4 +282,11 @@ Lo que sabemos que el sistema no resuelve, o resuelve a medias, y aceptamos para
 |---|---|---|---|
 | **El balanceo está programado en el api-gateway, con una lista fija de instancias.** | Agregar una tercera instancia implica cambiar la configuración y reiniciar el gateway. No hay escalado automático. | Es simple y hace visible el mecanismo que pide el enunciado. En la nube lo complementa Caddy. | [012](adr/ADR-012-balanceo-de-carga.md) |
 | **El límite medido es la CPU de PostgreSQL.** | Con 200 usuarios simultáneos la latencia de la confirmación se duplica. | El escalado propuesto (más CPU y réplicas de lectura) no hace falta para el volumen esperado. | [013](adr/ADR-013-capacidad-y-costos.md) |
+| **Las trazas no cruzan RabbitMQ.** Los eventos no llevan `traceparent` y notification-service no tiene trazas. | Lo que pasa después de publicar un evento (mail, puntos, índice) no se ve en la misma traza de Jaeger. | Se sigue por el `correlationId` de los logs. | [011](adr/ADR-011-observabilidad.md) |
 | **No se busca dentro del PDF, y la materia es texto libre.** | Un resumen sólo se encuentra por título, descripción o materia; "Análisis II" y "Análisis Matemático II" son materias distintas. | La búsqueda por texto lo mitiga en parte. | [006](adr/ADR-006-busqueda.md) |
+
+### Resuelto después de la defensa
+
+- **El promedio de calificaciones ya no se desfasa.** Calificar suma el puntaje a `rating.sum` y `rating.count` y recalcula el promedio en una sola actualización atómica de MongoDB, así dos calificaciones simultáneas no se pisan. Lo prueba un test de integración con 200 calificaciones concurrentes ([ADR-004](adr/ADR-004-concurrencia.md), [ADR-007](adr/ADR-007-cache.md#actualización-2026-12-07-qué-se-guarda-vigencia-con-datos-y-promedio-atómico)).
+- **La búsqueda vuelve a actualizarse por eventos**, con la cola `forum.search-indexer`, en lugar de consultar MongoDB cada 5 s ([ADR-006](adr/ADR-006-busqueda.md#actualización-2026-12-07-la-indexación-vuelve-a-ser-por-eventos)).
+- **La caché guarda sólo la respuesta** (no el documento de MongoDB) y su vigencia está justificada con mediciones: 5 min el detalle y 60 s el listado, configurables desde el `.env` ([ADR-007](adr/ADR-007-cache.md#actualización-2026-12-07-qué-se-guarda-vigencia-con-datos-y-promedio-atómico)).
