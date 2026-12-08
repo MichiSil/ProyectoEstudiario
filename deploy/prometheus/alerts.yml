@@ -71,6 +71,18 @@ groups:
           summary: "Hay eventos del índice de búsqueda en forum.search-indexer.dlq"
           description: "forum-service mandó {{ $value | humanize }} eventos a la DLQ en los últimos 10 minutos: esos cambios llegan a la búsqueda recién con la reconciliación."
 
+      # Mensajes de users-service que no se pudieron procesar (ADR-005, ADR-015).
+      # Una alerta por cola. El "for" de 1 minuto deja ver el paso por pending;
+      # increase() sigue arriba de 0 diez minutos, así que igual salta.
+      - alert: MensajesEnLaDLQDeUsers
+        expr: increase(users_messages_total{result="dlq"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Hay mensajes de users-service en users.{{ $labels.queue }}.dlq"
+          description: 'users-service mandó {{ $value | humanize }} mensajes de users.{{ $labels.queue }} a la DLQ en los últimos 10 minutos: {{ if eq $labels.queue "benefits" }}esos resúmenes aprobados pueden no haber sumado los puntos del Club de Beneficios a sus autores{{ else }}esos autores de la agencia pueden haberse quedado sin su cuenta en Estudiario{{ end }}.'
+
       # El Club de Beneficios no responde y el circuit breaker está abierto (ADR-015).
       # Cada 30 s el breaker pasa a semiabierto para probar: con max_over_time ese
       # momento no reinicia el "for" y la alerta salta al minuto.

@@ -666,6 +666,8 @@ Cada servicio expone sus métricas de Prometheus en `GET /metrics`, en el **puer
 | `ServicioSinResponder` | Prometheus no puede leer las métricas de un servicio hace más de 1 minuto |
 | `ConfirmarLento` | El p95 de confirmar un plan supera los 500 ms durante 10 minutos, con al menos 10 confirmaciones en la ventana |
 | `MensajesEnLaDLQ` | notification-service mandó algún mensaje a `notifications.dlq` en los últimos 10 minutos |
+| `IndexadorEnLaDLQ` | forum-service mandó algún evento a `forum.search-indexer.dlq` en los últimos 10 minutos (ese cambio llega a la búsqueda recién con la reconciliación) |
+| `MensajesEnLaDLQDeUsers` | users-service mandó algún mensaje a `users.benefits.dlq` (puntos del Club que pueden faltar) o a `users.external-authors.dlq` (autores de la agencia sin cuenta) en los últimos 10 minutos; pasa 1 minuto en *pending* antes de dispararse |
 | `ClubDeBeneficiosNoDisponible` | El circuit breaker del Club está abierto hace más de 1 minuto (las pruebas de *half-open* cada 30 s no la reinician) |
 
 **Probar la caída de una instancia del foro:** con tráfico (por ejemplo, abriendo el foro en el frontend), apagá la segunda instancia:
