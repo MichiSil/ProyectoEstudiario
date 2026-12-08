@@ -213,3 +213,26 @@ export interface ForumPage {
   size: number
   total: number
 }
+
+// Estado del sistema para el admin (GET /api/admin/status, en el api-gateway).
+
+/** ok: responde bien; degraded: responde pero con problemas; down: no respondió. */
+export type ServiceHealth = 'ok' | 'degraded' | 'down'
+
+export interface ServiceStatus {
+  name: string
+  /** La instancia concreta: forum-service tiene dos (forum-service-1 y forum-service-2). */
+  instance: string
+  status: ServiceHealth
+  latencyMs: number
+  /** Sólo forum-service: si el balanceador del gateway le está mandando pedidos. */
+  inRotation?: boolean
+  /** Qué pasa, en castellano, cuando no está ok. */
+  detail?: string
+}
+
+export interface SystemStatus {
+  checkedAt: string
+  grafanaUrl: string
+  services: ServiceStatus[]
+}
