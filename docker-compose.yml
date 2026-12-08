@@ -42,6 +42,10 @@ services:
       USERS_SERVICE_URL: http://users-service:8081
       # forum-service corre en dos instancias y el gateway las balancea (ADR-012).
       FORUM_SERVICE_URLS: http://forum-service:8083,http://forum-service-2:8083
+      # Estado del sistema para el admin (GET /api/admin/status): el gateway
+      # consulta el /health de notification-service y devuelve el link a Grafana.
+      NOTIFICATION_SERVICE_URL: http://notification-service:8084
+      GRAFANA_PUBLIC_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       # Secreto para validar los JWT y secreto compartido con planner-service y users-service.
       JWT_SECRET: ${JWT_SECRET:?falta JWT_SECRET en el .env (ver .env.example)}
