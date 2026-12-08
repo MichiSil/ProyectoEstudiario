@@ -1,0 +1,1001 @@
+{
+  "info": {
+    "_postman_id": "acb0afa0-825d-40ba-b119-97edae15831c",
+    "name": "Estudiario",
+    "description": "Pruebas de Estudiario para la defensa. Elegí el entorno (local o nube) arriba a la derecha. La guía está en docs/OPERACION.md.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "item": [
+    {
+      "name": "0. Salud",
+      "item": [
+        {
+          "name": "Capacidad del Grupo 4 arriba",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{v1_url}}/health"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1. API para el Grupo 4 (/v1)",
+      "item": [
+        {
+          "name": "Sin API key → 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{v1_url}}/v1/documents"
+            },
+            "description": "Sin el encabezado X-API-Key nadie entra."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 401', () => pm.response.to.have.status(401));",
+                  "pm.test('code UNAUTHENTICATED', () => pm.expect(pm.response.json().code).to.eql('UNAUTHENTICATED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Buscar documentos aprobados",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{v1_url}}/v1/documents?size=5"
+            },
+            "description": "Busca en todos los documentos aprobados (los de la agencia y los de nuestros alumnos)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Registrar documento → 202",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idem_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{v1_url}}/v1/documents"
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "title",
+                  "value": "Guía de prueba desde Postman",
+                  "type": "text"
+                },
+                {
+                  "key": "description",
+                  "value": "Recorridos de uno a tres días y qué llevar.",
+                  "type": "text"
+                },
+                {
+                  "key": "category",
+                  "value": "Patagonia",
+                  "type": "text"
+                },
+                {
+                  "key": "tags",
+                  "value": "trekking,invierno",
+                  "type": "text"
+                },
+                {
+                  "key": "authorName",
+                  "value": "Lucía Fernández",
+                  "type": "text"
+                },
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "docs/contracts/examples/guia-ejemplo.pdf"
+                }
+              ]
+            },
+            "description": "Registra un PDF en nombre de la agencia. Si el archivo no se adjunta, en Settings de Postman configurá Working Directory en la carpeta del repo, o elegilo a mano en Body."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Clave de idempotencia nueva en cada corrida: el registro queda como documento nuevo.",
+                  "pm.collectionVariables.set('idem_key', 'postman-' + Date.now());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 202', () => pm.response.to.have.status(202));",
+                  "const d = pm.response.json();",
+                  "pm.test('queda pendiente y con source agencia_de_viajes', () => { pm.expect(d.status).to.eql('pendiente'); pm.expect(d.source).to.eql('agencia_de_viajes'); });",
+                  "pm.collectionVariables.set('doc_id', d.id);",
+                  "console.log('documento registrado:', d.id, 'publicUrl:', d.file.publicUrl);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Repetir el mismo registro (idempotencia)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idem_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{v1_url}}/v1/documents"
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "title",
+                  "value": "Guía de prueba desde Postman",
+                  "type": "text"
+                },
+                {
+                  "key": "description",
+                  "value": "Recorridos de uno a tres días y qué llevar.",
+                  "type": "text"
+                },
+                {
+                  "key": "category",
+                  "value": "Patagonia",
+                  "type": "text"
+                },
+                {
+                  "key": "tags",
+                  "value": "trekking,invierno",
+                  "type": "text"
+                },
+                {
+                  "key": "authorName",
+                  "value": "Lucía Fernández",
+                  "type": "text"
+                },
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "docs/contracts/examples/guia-ejemplo.pdf"
+                }
+              ]
+            },
+            "description": "Misma clave y mismo cuerpo: no crea otro documento."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 202', () => pm.response.to.have.status(202));",
+                  "pm.test('devuelve el mismo documento', () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('doc_id')));",
+                  "pm.test('avisa que es una repetición', () => pm.expect(pm.response.headers.get('Idempotent-Replayed')).to.eql('true'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Misma clave con otro cuerpo → 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{idem_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{v1_url}}/v1/documents"
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "title",
+                  "value": "OTRO título con la misma clave",
+                  "type": "text"
+                },
+                {
+                  "key": "description",
+                  "value": "Recorridos de uno a tres días y qué llevar.",
+                  "type": "text"
+                },
+                {
+                  "key": "category",
+                  "value": "Patagonia",
+                  "type": "text"
+                },
+                {
+                  "key": "tags",
+                  "value": "trekking,invierno",
+                  "type": "text"
+                },
+                {
+                  "key": "authorName",
+                  "value": "Lucía Fernández",
+                  "type": "text"
+                },
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "docs/contracts/examples/guia-ejemplo.pdf"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 422', () => pm.response.to.have.status(422));",
+                  "pm.test('code IDEMPOTENCY_KEY_REUSED', () => pm.expect(pm.response.json().code).to.eql('IDEMPOTENCY_KEY_REUSED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Mis envíos pendientes",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{v1_url}}/v1/submissions?status=pendiente"
+            },
+            "description": "Lo que registró esta API key, para seguir la moderación."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));",
+                  "pm.test('aparece el documento registrado', () => pm.expect(pm.response.json().items.map(i => i.id)).to.include(pm.collectionVariables.get('doc_id')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Detalle del documento",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{v1_url}}/v1/documents/{{doc_id}}"
+            },
+            "description": "Pendiente o rechazado: sólo lo ve la key que lo registró. Aprobado: cualquier key."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Descargar el PDF con API key",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{v1_url}}/v1/documents/{{doc_id}}/file"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));",
+                  "pm.test('es un PDF', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/pdf'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "PDF público (sin API key)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{v1_url}}/v1/public/documents/{{doc_id}}/file"
+            },
+            "description": "El publicUrl: lo abre cualquiera, para mostrarlo en el sitio de la agencia."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));",
+                  "pm.test('es un PDF', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/pdf'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Moderación (admin)",
+      "item": [
+        {
+          "name": "Login admin",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/users/login"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{admin_email}}\",\n  \"password\": \"{{admin_password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Completá admin_email y admin_password en el entorno (sólo en Current value, nunca se suben)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('admin_token', pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pendientes de moderación",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/forum/admin/summaries/pending"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Aprobar el documento",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/forum/admin/summaries/{{doc_id}}/approve"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ahora figura como aprobado",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{v1_url}}/v1/submissions?status=aprobado"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));",
+                  "pm.test('el documento está aprobado', () => pm.expect(pm.response.json().items.map(i => i.id)).to.include(pm.collectionVariables.get('doc_id')));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Nuestra app por el api-gateway",
+      "item": [
+        {
+          "name": "Registrar estudiante",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/users/register"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Estudiante Postman\",\n  \"email\": \"{{student_email}}\",\n  \"password\": \"secreta123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Crea un estudiante nuevo en cada corrida."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('student_email', 'postman-' + Date.now() + '@estudiario.local');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login estudiante",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/users/login"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{student_email}}\",\n  \"password\": \"secreta123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('token', pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sin token → 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{app_url}}/api/users/me"
+            },
+            "description": "El api-gateway valida el JWT antes de pasar a cualquier servicio."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Mi perfil",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/users/me"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Listado del foro (balanceo)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/forum/summaries"
+            },
+            "description": "Mandalo varias veces y mirá el encabezado X-Served-By: alterna entre las dos instancias del foro."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));",
+                  "console.log('atendió:', pm.response.headers.get('X-Served-By'));",
+                  "pm.test('dice qué instancia atendió', () => pm.expect(pm.response.headers.get('X-Served-By')).to.be.a('string'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Plan de estudio",
+      "item": [
+        {
+          "name": "Crear materia",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/planner/subjects"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Física I\",\n  \"professors\": [\n    \"Dr. López\"\n  ],\n  \"difficulty\": 3\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('subject_id', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cargar disponibilidad",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/planner/availability"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"weeklySlots\": [\n    {\n      \"weekday\": 0,\n      \"startTime\": \"18:00\",\n      \"endTime\": \"21:00\"\n    },\n    {\n      \"weekday\": 1,\n      \"startTime\": \"18:00\",\n      \"endTime\": \"21:00\"\n    },\n    {\n      \"weekday\": 2,\n      \"startTime\": \"18:00\",\n      \"endTime\": \"21:00\"\n    },\n    {\n      \"weekday\": 3,\n      \"startTime\": \"18:00\",\n      \"endTime\": \"21:00\"\n    },\n    {\n      \"weekday\": 4,\n      \"startTime\": \"18:00\",\n      \"endTime\": \"21:00\"\n    },\n    {\n      \"weekday\": 5,\n      \"startTime\": \"18:00\",\n      \"endTime\": \"21:00\"\n    },\n    {\n      \"weekday\": 6,\n      \"startTime\": \"18:00\",\n      \"endTime\": \"21:00\"\n    }\n  ],\n  \"maxDailyMinutes\": 120,\n  \"preferredSessionMinutes\": 60,\n  \"timezone\": \"America/Argentina/Cordoba\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Crear examen (en 10 días)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/planner/exams"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"subjectId\": \"{{subject_id}}\",\n  \"type\": \"parcial\",\n  \"startsAt\": \"{{exam_date}}\",\n  \"topics\": [\n    \"Cinemática\",\n    \"Dinámica\",\n    \"Trabajo y energía\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Fecha del examen: dentro de 10 días a las 9:00, hora de Argentina.",
+                  "const d = new Date(Date.now() + 10 * 864e5);",
+                  "pm.collectionVariables.set('exam_date', d.toISOString().slice(0, 10) + 'T09:00:00-03:00');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('exam_id', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pedir propuesta (IA o motor de reglas)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/planner/exams/{{exam_id}}/proposals"
+            },
+            "description": "Mirá generatedBy: 'ia' o 'reglas'. Si la IA no respondió, warnings trae AI_FALLBACK."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 201', () => pm.response.to.have.status(201));",
+                  "const p = pm.response.json();",
+                  "pm.collectionVariables.set('plan_id', p.id);",
+                  "console.log('generatedBy:', p.generatedBy, 'warnings:', p.warnings);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Confirmar el plan",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{confirm_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/planner/plans/{{plan_id}}/confirm"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('confirm_key', 'confirmar-' + Date.now());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Confirmar de nuevo (misma clave)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{confirm_key}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/planner/plans/{{plan_id}}/confirm"
+            },
+            "description": "Misma Idempotency-Key: devuelve el mismo resultado sin duplicar sesiones."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));",
+                  "pm.test('no reserva sesiones de nuevo', () => pm.expect(pm.response.json().planId).to.eql(pm.collectionVariables.get('plan_id')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Mis sesiones",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{app_url}}/api/planner/sessions"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('responde 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "idem_key",
+      "value": ""
+    },
+    {
+      "key": "doc_id",
+      "value": ""
+    },
+    {
+      "key": "student_email",
+      "value": ""
+    },
+    {
+      "key": "token",
+      "value": ""
+    },
+    {
+      "key": "admin_token",
+      "value": ""
+    },
+    {
+      "key": "subject_id",
+      "value": ""
+    },
+    {
+      "key": "exam_date",
+      "value": ""
+    },
+    {
+      "key": "exam_id",
+      "value": ""
+    },
+    {
+      "key": "plan_id",
+      "value": ""
+    },
+    {
+      "key": "confirm_key",
+      "value": ""
+    }
+  ]
+}
