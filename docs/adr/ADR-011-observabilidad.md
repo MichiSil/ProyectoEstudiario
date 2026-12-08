@@ -262,6 +262,8 @@ La pantalla es el "está todo arriba ahora"; Grafana sigue siendo donde se ve la
 - Como estudiante no aparece el link, `/admin/estado` redirige al inicio y el endpoint responde `403`.
 - Se ve bien en el celular y en tema oscuro.
 
+Capturas: [todo funciona](../observabilidad/13-estado-del-sistema-todo-funciona.jpg), [forum-service-2 caído](../observabilidad/14-estado-del-sistema-instancia-caida.jpg) y [en el celular, tema oscuro](../observabilidad/15-estado-del-sistema-celular-oscuro.jpg).
+
 **Consecuencias.**
 
 - Grafana queda expuesto a internet, aunque con login. Si no se quiere, alcanza con sacar el bloque `/grafana/` del `Caddyfile`: la pantalla sigue andando y el link sólo funciona por túnel.
