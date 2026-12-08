@@ -138,7 +138,8 @@ Se implementaron las métricas, el tablero y las alertas con la **opción 1: Pro
 | api-gateway | `gateway_upstream_responses_total` | `upstream`, `upstream_instance` (el `X-Served-By`) | Reparto de los pedidos entre las instancias del foro |
 | api-gateway | `gateway_upstream_instance_up` | `upstream`, `upstream_instance` | 1 si la instancia está en la rotación del balanceador, 0 si está fuera. El nombre sale del `X-Instance` de su `/health`. |
 | forum-service | `forum_cache_requests_total` y `forum_cache_invalidations_total` (ya existían, [ADR-007](ADR-007-cache.md)) | `operation`, `result` / `write`, `result` | Porcentaje de aciertos de la caché |
-| forum-service | `forum_search_index_lag_seconds` y `forum_search_index_last_sync_timestamp_seconds` | — | Retraso del indexador de Solr (el `lagMs` del log) y hace cuánto sincronizó bien por última vez (RN-26) |
+| forum-service | `forum_search_index_lag_seconds` y `forum_search_indexer_paused` | — | Retraso del último evento indexado en Solr, desde `occurredAt` (el `lagMs` del log, RN-26), y 1 si el indexador dejó de consumir `forum.search-indexer` porque Solr no responde. Hasta el 2026-12-07 la segunda era `forum_search_index_last_sync_timestamp_seconds`, del indexador por *polling* ([ADR-006](ADR-006-busqueda.md#actualización-2026-12-07-la-indexación-vuelve-a-ser-por-eventos)). |
+| forum-service | `forum_search_index_events_total` | `result`: `indexed`, `removed`, `retry`, `dlq` | Eventos de `forum.search-indexer` procesados, reintentos y DLQ |
 | forum-service | `forum_outbox_pending_events` | — | Eventos que quedaron sin publicar en RabbitMQ en la última vuelta del relay (como máximo 100 por vuelta) |
 | notification-service | `notification_messages_total` | `result`: `procesado`, `reintento`, `dlq`, `reencolado` | Mensajes procesados, reintentos y DLQ ([ADR-005](ADR-005-comunicacion.md)) |
 | users-service | `users_club_requests_total` | `result`: `ok`, `indisponible`, `no_vinculada`, `rechazado`, `mal_configurado` | Llamadas al Club de Beneficios por resultado ([ADR-015](ADR-015-club-de-beneficios.md)) |
@@ -156,7 +157,7 @@ Quedó afuera de la sección 4 original: la duración de las llamadas a la IA y 
 Es la página de inicio de Grafana ([`estudiario.json`](../../deploy/grafana/dashboards/estudiario.json)) y se actualiza cada 5 s:
 
 1. **Servicios:** tráfico, porcentaje de `5xx` y latencia p95 de cada servicio, con las líneas del SLO (5 % y 500 ms).
-2. **Foro:** pedidos por instancia (apilados, así se ve el reparto y el total), estado de cada instancia en la rotación, instancias sanas, porcentaje de aciertos de la caché y lecturas de la caché por resultado, eventos pendientes en el outbox, retraso del índice y última sincronización con Solr.
+2. **Foro:** pedidos por instancia (apilados, así se ve el reparto y el total), estado de cada instancia en la rotación, instancias sanas, porcentaje de aciertos de la caché y lecturas de la caché por resultado, eventos pendientes en el outbox, retraso del índice e indexador en pausa (Solr caído).
 3. **Mensajería y Club de Beneficios:** mensajes por resultado y DLQ de la última hora; llamadas al Club por resultado, estado del circuit breaker y puntos pendientes.
 4. **Plan de estudio y alertas:** propuestas por origen, confirmaciones por resultado y la tabla de alertas disparadas.
 
@@ -175,6 +176,7 @@ Son reglas de Prometheus en [`deploy/prometheus/alerts.yml`](../../deploy/promet
 | `ServicioSinResponder` | `up == 0` durante 1 min | Servicio no disponible |
 | `ConfirmarLento` | p95 de confirmar > 500 ms durante 10 min | SLO de latencia |
 | `MensajesEnLaDLQ` | algún mensaje a `notifications.dlq` en 10 min | Mensajes no procesados ([ADR-005](ADR-005-comunicacion.md)) |
+| `IndexadorEnLaDLQ` | algún evento a `forum.search-indexer.dlq` en 10 min | Cambios que llegan a la búsqueda recién con la reconciliación ([ADR-006](ADR-006-busqueda.md)) |
 | `ClubDeBeneficiosNoDisponible` | circuit breaker abierto durante 1 min | [ADR-015](ADR-015-club-de-beneficios.md) |
 
 No se configuró un canal de aviso (Alertmanager, mail o chat): las alertas se ven en las tres pantallas. Sumar uno no cambia las reglas.

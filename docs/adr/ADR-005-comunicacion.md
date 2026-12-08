@@ -253,7 +253,7 @@ Queda una ventana mínima en la que el mail se envió pero el proceso se cayó a
 
 La comunicación asíncrona (sección 3: *outbox* en forum-service, RabbitMQ, consumidor idempotente en notification-service y *dead letter queues*) se implementa con el foro y las notificaciones, para la presentación final.
 
-### Actualización (2026-10-30)
+### Actualización (2026-10-30) *(revertida: ver la actualización del 2026-12-07)*
 
 El indexador de búsqueda ya no consume `forum.search-indexer`: lee los cambios directamente de MongoDB por `updatedAt` cada 5 s ([ADR-006, actualización](ADR-006-busqueda.md#actualización-2026-10-30-implementación)). La cola `forum.search-indexer` y su DLQ no se crean. Los eventos `summary.*` del *outbox* se siguen publicando para notification-service y el consumo de beneficios.
 
@@ -318,3 +318,27 @@ El enunciado pide para la presentación final un **punto de entrada único con a
 | Un usuario de RabbitMQ por servicio | Ninguno puede declarar colas; cada uno sólo publica o lee lo suyo (`deploy/rabbitmq/init-broker.sh`). |
 
 La comunicación con el proveedor de otro grupo quedó en el [ADR-015](ADR-015-club-de-beneficios.md), y el control de tráfico del gateway, en la actualización del 2026-11-09 de este ADR.
+
+## Actualización (2026-12-07): vuelve la cola `forum.search-indexer`
+
+**Resultado: el indexador de búsqueda consume otra vez `forum.search-indexer`, como decidía la sección 3, y se suma el evento `summary.rated`.** En la defensa se marcó que el índice se actualizaba por *polling* a MongoDB (actualización del 2026-10-30) y no por el flujo asíncrono de esta sección. El porqué y el comportamiento con Solr caído están en la [actualización del mismo día del ADR-006](ADR-006-busqueda.md#actualización-2026-12-07-la-indexación-vuelve-a-ser-por-eventos).
+
+**Topología** (la crea `deploy/rabbitmq/init-broker.sh`, con el mismo esquema que las colas de users-service):
+
+| Elemento | Tipo | Detalle |
+|---|---|---|
+| `forum.search-indexer` | Cola durable | Enlazada a `forum.events` con `summary.approved`, `summary.deleted` y `summary.rated`. La consumen las dos instancias de forum-service (prefetch 10, `ack` manual). |
+| `forum.search-indexer.retry` | Cola durable sin consumidores | Cada mensaje lleva un TTL igual a su espera (1 s, 2 s, 4 s, 8 s y 16 s, ± 20 %, sección 3.5) y, al vencer, vuelve a `forum.search-indexer`. |
+| `forum.search-indexer.dlq` | Cola durable | Mensajes inválidos o con los reintentos agotados, con `x-failure-reason` y `x-retry-count`. Alerta `IndexadorEnLaDLQ` (ADR-011). |
+
+**Permisos del usuario de forum-service:** antes sólo podía publicar en `forum.events`. Ahora lee **sólo** `forum.search-indexer` y publica en `forum.events` y en el *exchange* por defecto (para mandar a `.retry` y `.dlq`), como los usuarios de notification-service y users-service. Sigue sin poder declarar ni borrar colas o *exchanges*.
+
+**Evento nuevo** (se suma a la tabla de la sección 3.2):
+
+| Evento | Cuándo se emite | `data` |
+|---|---|---|
+| `summary.rated` | Un estudiante califica (o cambia su calificación de) un resumen aprobado | `summaryId`, `rating` (`average` y `count`), `ratedAt`. No lleva quién calificó. |
+
+Se guarda en el *outbox* en la misma actualización que el promedio (sección 3.3). A diferencia de los demás, el *relay* lo **saca del *outbox*** cuando RabbitMQ lo confirma, en lugar de marcar `publishedAt`: hay uno por calificación y no es historia del resumen. Sólo lo consume el indexador; notification-service y users-service no lo reciben porque sus colas no están enlazadas a esa *routing key*.
+
+**Con Solr caído** el indexador no gasta los reintentos: manda a `.retry` el mensaje que falló y deja de consumir hasta que Solr vuelve a responder, así los cambios esperan en la cola en lugar de terminar en la DLQ (ADR-006). La DLQ queda para lo que falla con Solr andando.

@@ -1,6 +1,6 @@
 # ADR-006: Búsqueda
 
-- **Estado:** Aceptada (implementada y validada el 2026-10-30, con los cambios de la sección *Actualización*)
+- **Estado:** Aceptada (implementada y validada el 2026-10-30, con los cambios de la sección *Actualización*; desde el 2026-12-07 el índice vuelve a actualizarse por eventos, ver la última actualización)
 - **Fecha:** 2026-10-19
 - **Decisión del enunciado:** D6
 - **Reemplaza a:** —
@@ -188,7 +188,7 @@ Para comprobar el retraso y el estado del índice se suman al tablero ([ADR-011]
 
 La búsqueda quedó implementada en forum-service (`internal/search`). Al implementarla cambiaron tres puntos de la decisión original. El resto (Solr, sólo aprobados en el índice, *edismax* con más peso en el título, `commitWithin` de 5 s, reconciliación cada 5 min y reconstrucción completa) se mantiene.
 
-### 1. El indexador lee los cambios de MongoDB en lugar de consumir una cola
+### 1. El indexador lee los cambios de MongoDB en lugar de consumir una cola *(revertido el 2026-12-07: ver la última actualización)*
 
 **Antes:** el indexador consumía `summary.approved` y `summary.deleted` de la cola `forum.search-indexer` (punto 3).
 
@@ -272,7 +272,7 @@ Está en `internal/search/fallback.go` (`ListFallback`), un envoltorio de la bú
 - Con Solr caído, el listado pesa sobre MongoDB (un `count` y un `find` por página que no esté en la caché). Para el volumen del sistema alcanza.
 - Si Solr está desactualizado (por ejemplo, con un resumen que ya no existe en MongoDB), el total de una página de Solr y el de MongoDB pueden diferir hasta la reconciliación. Se vio en la prueba: dos documentos de un test de integración, borrados de MongoDB a mano, que la reconciliación sacó del índice a los 5 minutos.
 
-## Actualización (2026-11-10): calificaciones al índice
+## Actualización (2026-11-10): calificaciones al índice *(reemplazada el 2026-12-07 por el evento `summary.rated`)*
 
 **Problema.** Al calificar un resumen y filtrar por "4 ★ o más", el resumen no aparecía hasta varios minutos después. Calificar guardaba el promedio en MongoDB pero no cambiaba el `updatedAt` del resumen, y el indexador busca los cambios por `updatedAt` cada 5 s: no se enteraba, y el promedio llegaba a Solr recién con la reconciliación. Era el retraso de **5 minutos** aceptado en la sección 5 para el promedio.
 
@@ -290,3 +290,81 @@ La fila del promedio en la tabla de la sección 5 queda así:
 
 - Test de integración con MongoDB real (`TestCalificarAvisaAlIndexador`): después de calificar, el resumen aparece en `ChangedSince` con el promedio y el `updatedAt` nuevos.
 - Con el sistema levantado: un resumen aprobado sin calificaciones, calificado con 4, apareció con `minRating=4` a los **4,3 s**. En el navegador, al calificarlo y elegir "4 ★ o más", ya estaba en el listado.
+
+## Actualización (2026-12-07): la indexación vuelve a ser por eventos
+
+**Problema.** En la defensa, el profesor marcó que el índice se mantenía al día **por *polling***: cada 5 s el indexador le preguntaba a MongoDB qué resúmenes tenían un `updatedAt` posterior a la última lectura (con 30 s de solapamiento por si los relojes de las dos instancias no coincidían), y cada 5 min reconciliaba todo. Pidió que la indexación sea un flujo **asíncrono con RabbitMQ**. Su prueba lo muestra: con Solr apagado se sube y se aprueba un resumen, se prende Solr y el resumen aparece recién cuando el indexador vuelve a mirar MongoDB, no porque algo le avisó.
+
+Era, además, lo que este ADR había decidido al principio (punto 3) y el [ADR-005](ADR-005-comunicacion.md) seguía describiendo: la cola `forum.search-indexer`, con su DLQ y reintentos de 1, 2, 4, 8 y 16 s. La actualización del 2026-10-30 la había reemplazado por el *polling*.
+
+### Decisión
+
+Se vuelve al diseño original, con la cola, la política de reintentos y la DLQ del ADR-005, y con un evento nuevo para las calificaciones:
+
+```mermaid
+flowchart LR
+    MOD[Moderar, eliminar<br/>o calificar] -->|una escritura:<br/>cambio + evento en el outbox| DB[(MongoDB)]
+    DB -->|relay cada 1 s| EX{{forum.events}}
+    EX -->|summary.approved<br/>summary.deleted<br/>summary.rated| Q[forum.search-indexer]
+    Q --> IX[Indexador<br/>las 2 instancias]
+    IX -->|relee el resumen| DB
+    IX -->|aprobado: agrega o reemplaza<br/>si no: borra| SOLR[(Solr)]
+    IX -. Solr o MongoDB fallan .-> R[forum.search-indexer.retry<br/>TTL 1, 2, 4, 8, 16 s] -. vence .-> Q
+    IX -. agota los reintentos<br/>o mensaje inválido .-> DLQ[forum.search-indexer.dlq]
+    REC[Reconciliación<br/>al arrancar y cada 15 min] --> DB
+    REC --> SOLR
+```
+
+1. **La cola.** `forum.search-indexer`, enlazada a `forum.events` con `summary.approved`, `summary.deleted` y `summary.rated`, con su `forum.search-indexer.retry` y su `forum.search-indexer.dlq`: el mismo esquema que las colas de notification-service y users-service. La crea `deploy/rabbitmq/init-broker.sh`. El usuario de RabbitMQ de forum-service, que hasta ahora sólo publicaba en `forum.events`, ahora también **lee sólo esa cola** y publica en su `.retry` y su `.dlq` por el *exchange* por defecto; sigue sin poder declarar ni borrar nada.
+2. **El consumidor** (`internal/consumer` decide, `internal/broker` habla con RabbitMQ, como en los otros dos servicios). Por cada evento, **no usa los datos del mensaje**: relee el resumen en MongoDB (`GetMany`) y, si está aprobado, lo agrega o lo reemplaza en Solr; si no está aprobado o ya no existe, lo borra. Recién después confirma el mensaje (`ack`) y llama a `Changed`, que invalida el listado cacheado cuando Solr ya muestra el cambio ([ADR-007](ADR-007-cache.md)). Prefetch de 10, con un *worker* por mensaje.
+3. **Idempotente y con dos instancias.** Las dos instancias de forum-service consumen la misma cola (consumidores competitivos: cada mensaje lo procesa una). Como siempre se indexa el estado actual, un evento repetido (el *relay* lo publicó dos veces) o fuera de orden (un `summary.approved` viejo que llega después del `summary.deleted`) deja el índice igual, y no hace falta guardar los `eventId` procesados.
+4. **Errores.** Si MongoDB o Solr fallan, el mensaje va a `forum.search-indexer.retry` con un TTL de 1, 2, 4, 8 y 16 s (± 20 %) y el número de intento en `x-retry-count`; al vencer, RabbitMQ lo devuelve a la cola. Agotados los cinco reintentos, va a `forum.search-indexer.dlq` con el motivo. Un mensaje inválido (JSON roto, tipo o versión desconocidos, sin `summaryId`) va directo a la DLQ.
+5. **Calificaciones: evento `summary.rated`.** Calificar sólo cambiaba el promedio y el `updatedAt`, y el *polling* lo levantaba. Sin *polling*, el orden y el filtro por calificación quedarían esperando la reconciliación. Por eso `Rate` guarda un `summary.rated` en el *outbox* **en la misma escritura que el promedio**, como la moderación (`data`: `summaryId`, `rating` y `ratedAt`; no lleva quién calificó). Lo consume sólo el indexador. Como hay uno por calificación y no es historia del resumen, el *relay* lo **saca del *outbox*** apenas RabbitMQ lo confirma, en lugar de marcarlo como publicado: si no, el documento crecería con cada calificación. Esto reemplaza la actualización del 2026-11-10 (*calificaciones al índice*) y la opción 3 de *Cómo se actualiza la calificación*: el costo que se temía (un evento de mucho volumen) es chico para el foro y la topología ya tenía lugar para él.
+6. **Sin *polling*.** Se sacan la sincronización cada 5 s, la marca de agua y `ChangedSince`. La **reconciliación** queda sólo como red de seguridad: al arrancar (pone al día lo que pasó con el servicio apagado) y cada **15 min** (configurable con `FORUM_SEARCH_RECONCILE_INTERVAL`), para lo que se haya escapado: un evento en la DLQ o un cambio hecho a mano en MongoDB. Si corrige algo, también invalida el listado cacheado.
+
+### Por qué eventos y no *polling*
+
+- **El índice reacciona al cambio, no a un reloj.** Con *polling*, la demora la fija el intervalo y el indexador consulta MongoDB cada 5 s por instancia aunque no haya pasado nada. Con la cola, el indexador trabaja sólo cuando hay un evento.
+- **Es el flujo asíncrono que definió el ADR-005.** El cambio de estado y su evento se guardan juntos (*outbox*), RabbitMQ los entrega a cada interesado (mail, puntos del Club, índice) y cada consumidor tiene su cola, sus reintentos y su DLQ. La búsqueda era la única pieza que se salía de ese esquema.
+- **Si Solr se cae, los cambios esperan en RabbitMQ**, en una cola durable que se ve en la interfaz de administración, y no en una marca de agua en memoria que se pierde si el proceso se reinicia.
+- **Las fallas se ven.** Los reintentos y la DLQ tienen métrica y alerta, y los mensajes de la DLQ se pueden revisar y reinyectar. Con *polling*, un cambio que no llegaba a Solr sólo se notaba en la reconciliación.
+- **No depende de los relojes.** El *polling* por `updatedAt` necesitaba 30 s de solapamiento por si una instancia escribía con el reloj atrasado. Con eventos, cada cambio genera su mensaje.
+- **Lo que se paga:** la búsqueda vuelve a depender del *relay* y de RabbitMQ. Si RabbitMQ está caído, los eventos esperan en el *outbox* de cada resumen (el *relay* reintenta) y la reconciliación sigue corrigiendo cada 15 min.
+
+### Qué pasa si Solr se cae
+
+1. El indexador falla al escribir: el mensaje va a `.retry` (1 s) y **el consumidor se pone en pausa**. Deja de tomar mensajes de la cola, devuelve sin procesar los que ya tenía (sin contarlos como intento) y prueba si Solr responde (`/admin/ping`) cada 1, 2, 4 y después cada 5 s. Mientras tanto, los cambios que se sigan haciendo **esperan en `forum.search-indexer`**.
+2. Sin la pausa, un Solr caído más de 31 s (1 + 2 + 4 + 8 + 16) mandaría todos los cambios a la DLQ y aparecerían recién con la reconciliación: justo lo que marcó el profesor. Los reintentos y la DLQ quedan para lo que falla **con Solr andando** (un documento que Solr rechaza, MongoDB que no responde).
+3. Cuando Solr vuelve, el consumidor lo ve en, como mucho, 5 s, retoma el consumo y procesa los mensajes pendientes. Cada cambio se ve en la búsqueda después del `commitWithin` (≤ 5 s).
+4. Mientras Solr no está: la búsqueda por texto responde `503 SEARCH_UNAVAILABLE`, el listado sin texto sale de MongoDB (actualización del 2026-11-10) y moderar, calificar y publicar siguen funcionando.
+5. El tablero muestra *Indexador en pausa* (`forum_search_indexer_paused`), y la alerta `IndexadorEnLaDLQ` avisa si algún evento terminó en la DLQ.
+
+### El *relay* del *outbox* sí consulta MongoDB cada 1 s
+
+Es el patrón *transactional outbox* con *polling publisher*, la forma estándar de publicar eventos sin transacciones distribuidas, y no es lo que marcó el profesor:
+
+- **Qué consulta.** El *relay* no busca qué cambió en los datos: busca **eventos sin publicar** (`outbox.publishedAt: null`, con índice), que la moderación y la calificación escribieron en la misma operación atómica que el cambio. Casi siempre no devuelve nada, y cuando devuelve, publica en RabbitMQ y marca. Es un mecanismo de **entrega**, igual para todos los consumidores; el indexador viejo, en cambio, decidía qué indexar recorriendo los datos del dominio por fecha.
+- **Por qué hace falta.** Sin *outbox*, forum-service tendría que escribir en MongoDB y publicar en RabbitMQ por separado: si se cae entre las dos, o RabbitMQ no está, el cambio queda sin evento (o el evento sin cambio). Guardar el evento en el mismo documento hace las dos cosas atómicas, y el *relay* garantiza que tarde o temprano se publique (al menos una vez: por eso los consumidores son idempotentes).
+- **Por qué consulta y no escucha.** La alternativa es leer el log de cambios de la base (*change streams* de MongoDB), que necesita un *replica set*; el MongoDB del proyecto es una sola instancia. Consultar cada 1 s con índice cuesta poco y deja un único punto de *polling*, genérico, en lugar de uno por consumidor.
+
+### Retraso aceptable (reemplaza la tabla de la sección 5)
+
+| Cambio | Retraso máximo aceptado | Cómo se cumple |
+|---|---|---|
+| Un resumen **aprobado** aparece en la búsqueda | **1 minuto** (RN-26, CA-19) | *Relay* (≤ 1 s) + cola + indexador + `commitWithin` (≤ 5 s): normalmente menos de 7 s. |
+| Un resumen **eliminado** deja de aparecer | **1 minuto** (RN-26, CA-20) | El mismo camino, con `summary.deleted`. |
+| Cambia el **promedio** en el filtro y el orden | **1 minuto** | El mismo camino, con `summary.rated`. |
+| Cualquiera de los anteriores con **Solr caído** | Hasta que Solr vuelve, más ≤ 10 s | Los eventos esperan en la cola; al volver Solr, el consumidor retoma en ≤ 5 s y Solr lo muestra en ≤ 5 s. |
+| Un evento que terminó en la **DLQ** | **15 minutos** | Reconciliación periódica (o reinyectar el mensaje). |
+
+### Consecuencias
+
+- **Positivas:** el índice se actualiza en segundos sin consultar MongoDB cada 5 s; los cambios hechos con Solr caído aparecen solos cuando vuelve, sin esperar la reconciliación; las calificaciones llegan al orden y al filtro por el mismo camino; las fallas quedan a la vista en la DLQ, el tablero y la alerta.
+- **Negativas:** la búsqueda depende de nuevo del *relay* y de RabbitMQ (la reconciliación lo cubre cada 15 min); un evento por cada calificación (se saca del *outbox* al publicarse); y, si dos eventos del mismo resumen se procesan a la vez en las dos instancias, la escritura más vieja puede llegar última a Solr. En ese caso la búsqueda igual no muestra lo que en MongoDB no está aprobado (cada página se arma desde MongoDB) y la reconciliación lo corrige.
+- **Métricas** ([ADR-011](ADR-011-observabilidad.md)): `forum_search_index_lag_seconds` pasa a medir, por evento, desde `occurredAt` hasta que se escribió en Solr (el `lagMs` del log `índice actualizado`); `forum_search_index_events_total{result}` cuenta `indexed`, `removed`, `retry` y `dlq`; `forum_search_indexer_paused` reemplaza a `forum_search_index_last_sync_timestamp_seconds`, que con eventos crecía en cualquier rato sin cambios.
+
+### Validación
+
+- **Tests unitarios** (`internal/consumer/search_index_test.go`, con el indexador real y un Solr falso por HTTP): con Solr caído (`503` o sin conexión) el evento va a reintento con 1, 2, 4, 8 y 16 s y pide pausa, y después del quinto va a la DLQ; con Solr de vuelta se indexa. El mismo evento dos veces deja un solo documento igual, y un `summary.approved` viejo después del `summary.deleted` no revive el resumen. `summary.rated` actualiza el promedio en el índice. Los mensajes inválidos van a la DLQ sin llegar a Solr. `internal/broker` prueba la pausa hasta que Solr vuelve.
+- **Tests de integración:** contra MongoDB, `TestCalificarAvisaAlIndexador` comprueba que calificar deja `summary.rated` en el *outbox* sin el usuario y que al publicarse se saca; contra Solr, `TestIntegracionIndexadorYBusqueda` indexa por eventos en lugar de sincronizar.
+- **Con el sistema levantado** (`docker compose`, dos instancias de forum-service): *pendiente, se completa con la prueba del profesor (Solr apagado → aprobar → prender Solr) y los tiempos medidos.*
