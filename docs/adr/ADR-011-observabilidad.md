@@ -268,3 +268,33 @@ Capturas: [todo funciona](../observabilidad/13-estado-del-sistema-todo-funciona.
 
 - Grafana queda expuesto a internet, aunque con login. Si no se quiere, alcanza con sacar el bloque `/grafana/` del `Caddyfile`: la pantalla sigue andando y el link sólo funciona por túnel.
 - Las alertas siguen sin canal de aviso. La pantalla y Grafana publicado hacen que sea fácil mirarlas, pero alguien tiene que mirar.
+
+## Actualización (2026-12-08): span de la llamada a la IA
+
+La propuesta de plan es el pedido más lento del sistema y casi todo su tiempo es la llamada al proveedor de IA (hasta 8 s, ADR-005), pero en Jaeger esa llamada no aparecía: la traza de `POST /api/planner/plans/propose` mostraba un único span largo, sin decir si el tiempo se iba en la IA, en el reintento o en el motor de reglas.
+
+**Qué cambia.** El cliente de la IA (`services/planner-service/internal/adapters/ai`) usa `otelhttp.NewTransport(http.DefaultTransport)` como transporte, igual que las otras llamadas salientes (sección 3):
+
+- cada llamada al proveedor es un span hijo del pedido de propuesta, de tipo *client*, llamado `ia POST <host>` (en local y en la nube, `ia POST api.groq.com`), con su duración, el código de respuesta y el atributo `ia.model`. Si hay reintento, se ven dos spans;
+- el pedido saliente lleva `traceparent` con la traza del pedido;
+- si la llamada falla (sin conexión, timeout o respuesta 5xx), el span queda con error;
+- el span del pedido de propuesta lleva `plan.generado_por` (`ia` o `reglas`) y, cuando el plan salió por reglas, `ia.motivo_falla` (`timeout`, `http_status`, `invalid_response`, `circuit_open` o `unavailable`, los mismos valores que el log).
+
+Nunca se registran la API key ni el prompt: `otelhttp` no guarda encabezados ni cuerpos, y los atributos son sólo los de arriba. No cambian los timeouts, el reintento ni el circuit breaker. `otelhttp` queda en el adaptador: `app` y `domain` siguen sin depender de OpenTelemetry.
+
+**Validación.**
+
+- Tests del adaptador (`trace_test.go`): con un span activo, el pedido a la IA lleva `traceparent` con la misma traza, su span es hijo del pedido, tiene `ia.model` y no contiene la API key; sin span activo el pedido sale igual; con la IA respondiendo 503 su span queda con error y el del pedido dice `plan.generado_por=reglas` e `ia.motivo_falla=http_status`.
+- Con el sistema levantado (`docker compose up --build`) y una `AI_API_KEY` de Groq, se pidió una propuesta. En Jaeger (http://localhost:16686, servicio `planner-service`) la traza queda así:
+
+  | Servicio | Span | Duración |
+  |---|---|---|
+  | api-gateway | `POST /api/planner/exams/{id}/proposals` | 4648 ms |
+  | api-gateway | `HTTP POST` (llamada a planner-service) | 4646 ms |
+  | planner-service | `POST /exams/{id}/proposals`, `plan.generado_por=ia` | 4644 ms |
+  | planner-service | `ia POST api.groq.com`, `ia.model=openai/gpt-oss-120b`, 200 | 4582 ms |
+
+  El 98 % del pedido es la IA.
+- Con `AI_BASE_URL=http://10.255.255.1/v1` (una dirección que no responde), el span `ia POST 10.255.255.1` dura 6001 ms (el intento de 3/4 del presupuesto) y queda con error; el pedido responde `201` en 6,0 s con el plan por reglas (`plan.generado_por=reglas`, `ia.motivo_falla=timeout`, aviso `AI_FALLBACK`).
+
+**Qué sigue sin traza** (ver ARCHITECTURE, sección 7): notification-service y el paso por RabbitMQ, y las consultas a la base salvo la confirmación del plan.
