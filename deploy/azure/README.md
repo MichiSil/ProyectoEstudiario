@@ -109,6 +109,11 @@ curl -s -o x.pdf -w '%{http_code}
 ' $URL/v1/public/documents/<id>/file   # PDF público de un documento de la agencia: 200
 ```
 
+**Los mocks no corren en la nube.** `contract-mock` y `club-mock` sirven para los tests y la jornada de fallas en local; en la VM no los usa ningún servicio y ocupan memoria de una máquina de 4 GB. Por eso [`docker-compose.cloud.yml`](docker-compose.cloud.yml) los pone en el perfil `mock`, y `up -d` no los levanta. En local no cambia nada.
+
+- En una VM que ya los tenía corriendo, `up -d` no los frena: hay que sacarlos una vez con `$C rm -sf contract-mock club-mock`.
+- Para usar el mock del Club en la nube (jornada de fallas): `$C --profile mock up -d club-mock`, `CLUB_BASE_URL=http://club-mock:4010` en el `.env` y `$C up -d users-service`. Al terminar, se vuelve a la URL del Grupo 1 y se saca el mock.
+
 ## Limitaciones conocidas
 
 - **Los mails no salen a internet.** En la nube los mails (resumen publicado o rechazado, cuenta nueva de un autor de la agencia) los recibe Mailpit, igual que en local: se ven por el túnel de arriba (`mailpit:8025`). Mandarlos de verdad requiere un proveedor SMTP con dominio verificado y credenciales, que no tenemos.

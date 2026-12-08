@@ -8,6 +8,8 @@
 #   Para verlos, un túnel SSH (ver deploy/azure/README.md).
 # - Grafana es la excepción: Caddy lo publica en https://<dominio>/grafana/,
 #   con su login, para que el admin vea las métricas y las alertas sin túnel.
+# - contract-mock y club-mock no corren: en la nube no los usa nada y la VM
+#   tiene 4 GB. Para la jornada de fallas se levantan con --profile mock.
 
 services:
   caddy:
@@ -43,8 +45,10 @@ services:
     ports: !reset []
   contract-mock:
     ports: !reset []
+    profiles: ["mock"]
   club-mock:
     ports: !reset []
+    profiles: ["mock"]
   postgres:
     ports: !reset []
   minio:
