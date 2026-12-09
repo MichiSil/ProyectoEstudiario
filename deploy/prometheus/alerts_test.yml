@@ -29,6 +29,53 @@ tests:
               summary: "El circuit breaker del Club de Beneficios está abierto"
               description: "users-service no llama al Club hace más de 1 minuto; los puntos quedan pendientes y se acreditan cuando vuelva."
 
+  # Un evento del indexador va a forum.search-indexer.dlq: como la serie dlq
+  # arranca en 0, increase() ve el aumento y la alerta salta.
+  - interval: 15s
+    input_series:
+      - series: 'forum_search_index_events_total{job="forum-service", instance="forum-service-2", result="dlq"}'
+        values: '0 0 0 1 1x60'
+      - series: 'forum_search_index_events_total{job="forum-service", instance="forum-service-2", result="indexed"}'
+        values: '0+2x64'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: IndexadorEnLaDLQ
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: IndexadorEnLaDLQ
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: forum-service
+              instance: forum-service-2
+              result: dlq
+            exp_annotations:
+              summary: "Hay eventos del índice de búsqueda en forum.search-indexer.dlq"
+              description: "forum-service mandó 1 eventos a la DLQ en los últimos 10 minutos: esos cambios llegan a la búsqueda recién con la reconciliación."
+
+  # Por qué la serie tiene que arrancar en 0: si aparece directamente en 1
+  # (como pasaba hasta el 2026-12-08), increase() no ve aumento y no salta.
+  - interval: 15s
+    input_series:
+      - series: 'forum_search_index_events_total{job="forum-service", instance="forum-service-2", result="dlq"}'
+        values: '_ _ _ 1 1x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: IndexadorEnLaDLQ
+        exp_alerts: []
+
+  # Sin eventos en la DLQ (aunque se indexe y se reintente) no salta.
+  - interval: 15s
+    input_series:
+      - series: 'forum_search_index_events_total{job="forum-service", instance="forum-service-2", result="dlq"}'
+        values: '0x64'
+      - series: 'forum_search_index_events_total{job="forum-service", instance="forum-service-2", result="retry"}'
+        values: '0+1x64'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: IndexadorEnLaDLQ
+        exp_alerts: []
+
   # Pocas confirmaciones, una lenta (como en el escenario 4 de la jornada):
   # el p95 pasa los 500 ms, pero con menos de 10 en la ventana no se evalúa.
   - interval: 1m
