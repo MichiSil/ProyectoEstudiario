@@ -710,7 +710,7 @@ El api-gateway expone **`GET /api/admin/status`**, sólo para el rol `admin`: si
 | `degraded` | Respondió `503` con `status: degraded`: el servicio anda, pero su base no responde |
 | `down` | No se pudo conectar, no respondió en 2 s o respondió otro código; el motivo va en `detail` |
 
-Cada instancia de forum-service trae además `inRotation`, el estado que tiene en el balanceador ([ADR-012](docs/adr/ADR-012-balanceo-de-carga.md)), y la respuesta incluye `grafanaUrl`, el link a Grafana (`GRAFANA_PUBLIC_URL`; en local, http://localhost:3000). La decisión está en el [ADR-005](docs/adr/ADR-005-comunicacion.md#actualización-2026-12-08-estado-de-los-servicios-para-el-administrador).
+Cada instancia de forum-service trae además `inRotation`, el estado que tiene en el balanceador ([ADR-012](docs/adr/ADR-012-balanceo-de-carga.md)), y la respuesta incluye `grafanaUrl`, el link a Grafana (`GRAFANA_PUBLIC_URL`; en local, http://localhost:3000). También trae `alerts`, las alertas de Prometheus activas en ese momento (`firing` o `pending`, con su texto y desde cuándo), que el gateway lee de `PROMETHEUS_URL`; si Prometheus no responde, `alerts` llega vacía y `alertsError` dice por qué ([ADR-011](docs/adr/ADR-011-observabilidad.md#actualización-2026-12-09-alertas-activas-en-la-pantalla-estado-del-sistema)). La decisión está en el [ADR-005](docs/adr/ADR-005-comunicacion.md#actualización-2026-12-08-estado-de-los-servicios-para-el-administrador).
 
 Para probarlo sin la pantalla, con un token de administrador en `$ADMIN_TOKEN` (por ejemplo, el de una cuenta de `ADMIN_EMAILS`):
 

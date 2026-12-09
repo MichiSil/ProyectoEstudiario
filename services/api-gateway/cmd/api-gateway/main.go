@@ -103,7 +103,18 @@ func main() {
 	if grafanaURL == "" {
 		grafanaURL = defaultGrafanaURL
 	}
+	// Las alertas activas se leen de Prometheus. Sin PROMETHEUS_URL la pantalla
+	// avisa que no están configuradas; con una URL inválida no arranca.
+	var prometheusTarget *url.URL
+	if raw := os.Getenv("PROMETHEUS_URL"); raw != "" {
+		prometheusTarget, err = url.Parse(raw)
+		if err != nil || prometheusTarget.Host == "" {
+			logger.Error("PROMETHEUS_URL no es una URL válida", "url", raw)
+			os.Exit(1)
+		}
+	}
 	statusChecker := newStatusChecker(usersTarget, plannerTarget, forumBalancer, notificationTarget, grafanaURL)
+	statusChecker.Prometheus = prometheusTarget
 
 	// Los JWT los firma users-service con este secreto compartido (HS256).
 	// Sin un secreto válido el gateway no arranca: nunca acepta pedidos sin validar.
