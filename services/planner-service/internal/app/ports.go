@@ -25,6 +25,13 @@ type ProposalInput struct {
 	// Booked son las sesiones ya reservadas del estudiante. La propuesta no
 	// puede superponerse con ellas ni superar con ellas la capacidad diaria.
 	Booked []domain.Session
+	// CompletedTopics son los temas de este examen que el estudiante ya
+	// estudió (sesiones completadas de planes anteriores): al replanificar no
+	// se vuelven a planificar, salvo en el repaso final (RN-18, SPEC 6.3).
+	CompletedTopics []string
+	// PostponedTopics son los temas de sesiones que el estudiante pospuso:
+	// vuelven a entrar en el plan y van primero (RN-49, SPEC 6.3).
+	PostponedTopics []string
 }
 
 // Proposal es el resultado de un generador: las sesiones propuestas, quién
