@@ -26,6 +26,7 @@ import (
 	"github.com/MichiSil/ProyectoEstudiario/services/notification-service/internal/broker"
 	"github.com/MichiSil/ProyectoEstudiario/services/notification-service/internal/consumer"
 	"github.com/MichiSil/ProyectoEstudiario/services/notification-service/internal/mail"
+	"github.com/MichiSil/ProyectoEstudiario/services/notification-service/internal/observability"
 	"github.com/MichiSil/ProyectoEstudiario/services/notification-service/internal/repository"
 )
 
@@ -42,9 +43,9 @@ func env(key, def string) string {
 }
 
 func main() {
-	// Logs JSON con service e instance; cada mensaje agrega eventId y correlationId (ADR-011).
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).
-		With("service", serviceName, "instance", env("INSTANCE", env("HOSTNAME", "local")))
+	// Logs JSON con service e instance; cada mensaje agrega eventId,
+	// correlationId y traceId (ADR-011).
+	logger := observability.NewLogger(serviceName, env("INSTANCE", env("HOSTNAME", "local")))
 	slog.SetDefault(logger)
 
 	if err := run(logger); err != nil {
@@ -56,6 +57,19 @@ func main() {
 func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Trazas: cada mensaje sigue la traza del pedido que lo generó (ADR-011).
+	shutdownTracing, err := observability.SetupTracing(ctx, serviceName)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTracing(shutdownCtx); err != nil {
+			logger.Error("no se pudieron enviar las últimas trazas", "error", err.Error())
+		}
+	}()
 
 	mongoURI := os.Getenv("MONGO_URI")
 	if mongoURI == "" {

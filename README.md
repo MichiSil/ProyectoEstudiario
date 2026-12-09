@@ -649,6 +649,8 @@ docker compose logs api-gateway planner-service | grep prueba-1
 
 **Ver las trazas:** abrí Jaeger en http://localhost:16686, elegí el servicio `api-gateway` y tocá *Find Traces*. Cada traza muestra el pedido completo: el span del gateway y, adentro, el de planner-service, con la duración de cada uno. Para encontrar un pedido puntual, buscá por el tag `correlation.id=prueba-1`.
 
+**La traza sigue por RabbitMQ.** Al aprobar o rechazar un resumen, la misma traza muestra lo que pasa después: la publicación del evento (`rabbitmq.publish summary.approved`), su consumo en notification-service, users-service y el indexador (`rabbitmq.consume <cola>`) y el envío del mail (`smtp.send`). Para verlo, aprobá un resumen desde el foro y en Jaeger elegí el servicio `notification-service`. Si el evento aparece publicado dos veces es porque lo publicaron las dos instancias del foro: los consumidores descartan el duplicado (ADR-005).
+
 ### Métricas, tablero y alertas
 
 Cada servicio expone sus métricas de Prometheus en `GET /metrics`, en el **puerto 9100 de la red interna de Docker**: no se publica, no pasa por el api-gateway y en la nube no se puede llegar desde afuera. Prometheus las lee cada 5 s, las dos instancias de forum-service por separado, y Grafana arma el tablero. Qué se mide y por qué está en el [ADR-011](docs/adr/ADR-011-observabilidad.md#actualización-2026-11-09).

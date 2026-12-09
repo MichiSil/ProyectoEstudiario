@@ -239,14 +239,13 @@ flowchart LR
 
 ## 7. Observabilidad
 
-- **Logs** en JSON con `correlationId`, `traceId`, servicio e instancia en todos los servicios: un pedido se sigue en los logs de todos los servicios con un solo id.
+- **Logs** en JSON con `correlationId`, `traceId`, servicio e instancia: un pedido se sigue en los logs de todos los servicios con un solo id. En notification-service, los logs de cada mensaje llevan el `traceId` de la traza que lo generó.
 - **Trazas** distribuidas con OpenTelemetry en Jaeger (W3C `traceparent`). Lo que se ve hoy en una traza:
   - el pedido en el api-gateway, su llamada al servicio y el pedido en el servicio (api-gateway, users-service, planner-service y las dos instancias de forum-service);
   - la llamada al proveedor de IA desde planner-service (span `ia POST <host>`, con el modelo; si la IA falla, el span queda con error y el del pedido dice que el plan salió por reglas);
   - la llamada al Club de Beneficios desde users-service;
-  - de la base, sólo la confirmación del plan (`postgres.confirm_plan`). El resto de las consultas a PostgreSQL, MongoDB, Solr, Memcached y MinIO no tiene span propio: su tiempo queda dentro del span del pedido.
-
-  **Pendiente:** notification-service no tiene trazas, y la traza no pasa por RabbitMQ (los eventos no llevan `traceparent`), así que lo que pasa después de publicar un evento no se ve en la misma traza. Se sigue por el `correlationId` de los logs.
+  - de la base, sólo la confirmación del plan (`postgres.confirm_plan`). El resto de las consultas a PostgreSQL, MongoDB, Solr, Memcached y MinIO no tiene span propio: su tiempo queda dentro del span del pedido;
+  - **lo que pasa después de un evento**, en la misma traza: forum-service guarda el `traceparent` del pedido en el evento del *outbox*, el relay lo publica (`rabbitmq.publish summary.approved`) con el `traceparent` en los encabezados del mensaje, y cada consumidor abre su span como hijo (`rabbitmq.consume <cola>` en notification-service, users-service y el indexador del foro). En notification-service, el envío del mail es otro span (`smtp.send`). Así una aprobación se ve de punta a punta: pedido → publicación → mail, puntos del Club e índice ([ADR-011](adr/ADR-011-observabilidad.md), actualización del 2026-12-09).
 - **Métricas, tablero y alertas:** la estrategia, el objetivo de servicio y los criterios de alerta están en el [ADR-011](adr/ADR-011-observabilidad.md).
 
 ## 8. Limitaciones conocidas y deuda técnica
