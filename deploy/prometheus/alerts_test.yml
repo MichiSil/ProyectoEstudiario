@@ -73,3 +73,75 @@ tests:
             exp_annotations:
               summary: "Confirmar un plan tarda más de 500 ms (p95)"
               description: "El p95 de POST /plans/{planId}/confirm es 975ms en los últimos 10 minutos (SLO: 500 ms)."
+
+  # Un mensaje de users.benefits va a la DLQ: la alerta pasa por pending y al
+  # minuto salta, con la cola y lo que se pierde (puntos del Club).
+  - interval: 15s
+    input_series:
+      - series: 'users_messages_total{job="users-service", instance="users-service", queue="benefits", result="dlq"}'
+        values: '0 0 0 1 1x60'
+      - series: 'users_messages_total{job="users-service", instance="users-service", queue="external-authors", result="dlq"}'
+        values: '0x64'
+      - series: 'users_messages_total{job="users-service", instance="users-service", queue="benefits", result="procesado"}'
+        values: '0+3x64'
+    promql_expr_test:
+      - expr: ALERTS{alertname="MensajesEnLaDLQDeUsers", alertstate="pending"}
+        eval_time: 1m15s
+        exp_samples:
+          - labels: 'ALERTS{alertname="MensajesEnLaDLQDeUsers", alertstate="pending", job="users-service", instance="users-service", queue="benefits", result="dlq", severity="warning"}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: MensajesEnLaDLQDeUsers
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: MensajesEnLaDLQDeUsers
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: users-service
+              instance: users-service
+              queue: benefits
+              result: dlq
+            exp_annotations:
+              summary: "Hay mensajes de users-service en users.benefits.dlq"
+              description: "users-service mandó 1 mensajes de users.benefits a la DLQ en los últimos 10 minutos: esos resúmenes aprobados pueden no haber sumado los puntos del Club de Beneficios a sus autores."
+
+  # Lo mismo con users.external-authors: lo que se pierde es la cuenta del autor.
+  - interval: 15s
+    input_series:
+      - series: 'users_messages_total{job="users-service", instance="users-service", queue="external-authors", result="dlq"}'
+        values: '0 0 0 1 1x60'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MensajesEnLaDLQDeUsers
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: users-service
+              instance: users-service
+              queue: external-authors
+              result: dlq
+            exp_annotations:
+              summary: "Hay mensajes de users-service en users.external-authors.dlq"
+              description: "users-service mandó 1 mensajes de users.external-authors a la DLQ en los últimos 10 minutos: esos autores de la agencia pueden haberse quedado sin su cuenta en Estudiario."
+
+  # Sin mensajes en la DLQ (aunque se procesen y reintenten otros) no salta.
+  - interval: 15s
+    input_series:
+      - series: 'users_messages_total{job="users-service", instance="users-service", queue="benefits", result="dlq"}'
+        values: '0x64'
+      - series: 'users_messages_total{job="users-service", instance="users-service", queue="external-authors", result="dlq"}'
+        values: '0x64'
+      - series: 'users_messages_total{job="users-service", instance="users-service", queue="benefits", result="reintento"}'
+        values: '0+1x64'
+      - series: 'users_messages_total{job="users-service", instance="users-service", queue="benefits", result="procesado"}'
+        values: '0+3x64'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: MensajesEnLaDLQDeUsers
+        exp_alerts: []
+    promql_expr_test:
+      - expr: ALERTS{alertname="MensajesEnLaDLQDeUsers"}
+        eval_time: 10m
+        exp_samples: []

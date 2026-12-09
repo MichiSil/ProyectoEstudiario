@@ -142,6 +142,7 @@ Se implementaron las métricas, el tablero y las alertas con la **opción 1: Pro
 | forum-service | `forum_search_index_events_total` | `result`: `indexed`, `removed`, `retry`, `dlq` | Eventos de `forum.search-indexer` procesados, reintentos y DLQ |
 | forum-service | `forum_outbox_pending_events` | — | Eventos que quedaron sin publicar en RabbitMQ en la última vuelta del relay (como máximo 100 por vuelta) |
 | notification-service | `notification_messages_total` | `result`: `procesado`, `reintento`, `dlq`, `reencolado` | Mensajes procesados, reintentos y DLQ ([ADR-005](ADR-005-comunicacion.md)) |
+| users-service | `users_messages_total` | `queue`: `benefits`, `external-authors`; `result`: `procesado`, `reintento`, `dlq` | Mensajes de `users.benefits` y `users.external-authors` procesados, reintentos y DLQ (desde el 2026-12-08, ver la actualización *DLQ de users-service*) |
 | users-service | `users_club_requests_total` | `result`: `ok`, `indisponible`, `no_vinculada`, `rechazado`, `mal_configurado` | Llamadas al Club de Beneficios por resultado ([ADR-015](ADR-015-club-de-beneficios.md)) |
 | users-service | `users_club_breaker_state` | — | Circuit breaker del Club: 0 cerrado, 1 semiabierto, 2 abierto |
 | users-service | `users_club_pending_points` | — | Puntos guardados y todavía sin acreditar (RN-43), leídos de la base en cada lectura de Prometheus |
@@ -158,7 +159,7 @@ Es la página de inicio de Grafana ([`estudiario.json`](../../deploy/grafana/das
 
 1. **Servicios:** tráfico, porcentaje de `5xx` y latencia p95 de cada servicio, con las líneas del SLO (5 % y 500 ms).
 2. **Foro:** pedidos por instancia (apilados, así se ve el reparto y el total), estado de cada instancia en la rotación, instancias sanas, porcentaje de aciertos de la caché y lecturas de la caché por resultado, eventos pendientes en el outbox, retraso del índice e indexador en pausa (Solr caído).
-3. **Mensajería y Club de Beneficios:** mensajes por resultado y DLQ de la última hora; llamadas al Club por resultado, estado del circuit breaker y puntos pendientes.
+3. **Mensajería y Club de Beneficios:** mensajes por resultado y DLQ de la última hora; llamadas al Club por resultado, estado del circuit breaker y puntos pendientes; mensajes de users-service por cola y resultado, y su DLQ de la última hora (desde el 2026-12-08).
 4. **Plan de estudio y alertas:** propuestas por origen, confirmaciones por resultado y la tabla de alertas disparadas.
 
 ### SLO
@@ -177,6 +178,7 @@ Son reglas de Prometheus en [`deploy/prometheus/alerts.yml`](../../deploy/promet
 | `ConfirmarLento` | p95 de confirmar > 500 ms durante 10 min | SLO de latencia |
 | `MensajesEnLaDLQ` | algún mensaje a `notifications.dlq` en 10 min | Mensajes no procesados ([ADR-005](ADR-005-comunicacion.md)) |
 | `IndexadorEnLaDLQ` | algún evento a `forum.search-indexer.dlq` en 10 min | Cambios que llegan a la búsqueda recién con la reconciliación ([ADR-006](ADR-006-busqueda.md)) |
+| `MensajesEnLaDLQDeUsers` | algún mensaje a `users.benefits.dlq` o `users.external-authors.dlq` en 10 min, durante 1 min | Puntos del Club que pueden faltar o autores de la agencia sin cuenta ([ADR-015](ADR-015-club-de-beneficios.md), [ADR-005](ADR-005-comunicacion.md)) |
 | `ClubDeBeneficiosNoDisponible` | circuit breaker abierto durante 1 min | [ADR-015](ADR-015-club-de-beneficios.md) |
 
 No se configuró un canal de aviso (Alertmanager, mail o chat): las alertas se ven en las tres pantallas. Sumar uno no cambia las reglas.
@@ -298,3 +300,24 @@ Nunca se registran la API key ni el prompt: `otelhttp` no guarda encabezados ni 
 - Con `AI_BASE_URL=http://10.255.255.1/v1` (una dirección que no responde), el span `ia POST 10.255.255.1` dura 6001 ms (el intento de 3/4 del presupuesto) y queda con error; el pedido responde `201` en 6,0 s con el plan por reglas (`plan.generado_por=reglas`, `ia.motivo_falla=timeout`, aviso `AI_FALLBACK`).
 
 **Qué sigue sin traza** (ver ARCHITECTURE, sección 7): notification-service y el paso por RabbitMQ, y las consultas a la base salvo la confirmación del plan.
+
+## Actualización (2026-12-08): DLQ de users-service
+
+users-service consume dos colas, cada una con su DLQ ([ADR-005](ADR-005-comunicacion.md)): `users.benefits` (un resumen aprobado suma puntos en el Club de Beneficios, [ADR-015](ADR-015-club-de-beneficios.md)) y `users.external-authors` (el autor de una guía que registró la agencia recibe su cuenta). A diferencia de notification-service, no contaba lo que mandaba a la DLQ: un mensaje podía quedar ahí sin que ninguna alerta ni el tablero lo mostraran, y la única forma de enterarse era mirar el panel de RabbitMQ.
+
+**Métrica.** `users_messages_total{queue, result}` en el `/metrics` del puerto 9100, con `queue` = `benefits` o `external-authors` y `result` = `procesado`, `reintento` o `dlq`. Se cuenta en el paquete `broker`, donde se aplica la decisión del consumidor: después de confirmar el mensaje, de dejar la copia en `.retry` o de dejarla en `.dlq`. Si no se pudo dejar la copia, el original vuelve a la cola y no se cuenta: se cuenta cuando se procese de nuevo. Las seis combinaciones arrancan en 0, así `increase()` ve el primer mensaje que va a la DLQ (ver *Qué se mide*).
+
+**Alerta `MensajesEnLaDLQDeUsers`.** `increase(users_messages_total{result="dlq"}[10m]) > 0` durante 1 minuto, `severity: warning`, una por cola. El resumen dice en qué DLQ está el mensaje, y la descripción, qué se pierde: en `users.benefits.dlq`, puntos del Club que pueden faltar (si el Club no respondía, los puntos ya quedaron guardados como pendientes y el barrido los acredita; si el mensaje era inválido, no); en `users.external-authors.dlq`, un autor de la agencia que puede haberse quedado sin cuenta. A diferencia de `MensajesEnLaDLQ` e `IndexadorEnLaDLQ`, tiene un `for` de 1 minuto: el mensaje sigue contando en la ventana de 10 minutos, así que la alerta igual se dispara, y antes pasa por *pending*.
+
+**Tablero.** En la fila *Mensajería y Club de Beneficios*: mensajes de users-service por minuto, por cola y resultado, y la DLQ de la última hora por cola (rojo desde 1).
+
+**Validación.**
+
+- Tests del broker (`services/users-service/internal/broker/metrics_test.go`): las seis series arrancan en 0; cada decisión (confirmar, reintentar o DLQ, en cada cola) suma 1 en su serie y en ninguna otra; si no se pudo dejar la copia, no se cuenta nada.
+- `promtool test rules alerts_test.yml`: con un mensaje en `users.benefits.dlq` la alerta está en *pending* a los 1 min 15 s y dispara a los 2 min, con la cola y lo que se pierde; lo mismo para `users.external-authors`; sin mensajes en la DLQ (aunque haya procesados y reintentos), no se dispara.
+- Con el sistema levantado (`docker compose up`), se publicó desde el panel de RabbitMQ (*Exchanges → forum.events → Publish message*, routing key `summary.approved`) un cuerpo que no es JSON. users-service lo mandó directo a `users.benefits.dlq` (error permanente: un mensaje mal formado no se arregla reintentando). `users_messages_total{queue="benefits",result="dlq"}` pasó de 0 a 1; la alerta entró en *pending* a los pocos segundos (22:53:59 UTC) y pasó a *firing* un minuto después (22:55:00), con el texto "Hay mensajes de users-service en users.benefits.dlq". El panel nuevo de Grafana mostró el mensaje en `benefits · dlq` y la DLQ de `benefits` en 1, en rojo. Después se borró de la DLQ sólo ese mensaje.
+- El mismo evento también llega a `notifications.summary-moderation` y a `forum.search-indexer`, porque las dos colas escuchan `summary.approved`: terminó también en `notifications.dlq` (y saltó `MensajesEnLaDLQ`) y en `forum.search-indexer.dlq`. Se borró de las tres.
+
+Capturas: [mensaje publicado](../observabilidad/16-dlq-users-mensaje-publicado.jpg), [alerta disparada en Prometheus](../observabilidad/17-dlq-users-alerta-firing.jpg) y [paneles en Grafana](../observabilidad/18-dlq-users-grafana.jpg).
+
+**Corregido en el mismo día.** En la misma prueba, `IndexadorEnLaDLQ` no se disparó aunque el evento llegó a `forum.search-indexer.dlq`: `forum_search_index_events_total` no arrancaba en 0, y su serie `dlq` apareció directamente en 1, que `increase()` no cuenta como aumento. Desde [#83](https://github.com/MichiSil/ProyectoEstudiario/pull/83) sus cuatro resultados arrancan en 0, con test y casos de promtool para la alerta.
