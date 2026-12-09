@@ -238,6 +238,7 @@ curl -H "Authorization: Bearer $TOKEN" -X PATCH $G/sessions/<id de la sesión> \
 
 - Una sesión pendiente se puede completar aunque todavía no haya empezado, para registrar que el estudio se adelantó (RN-48).
 - Posponer libera el horario y deja el plan del examen *desactualizado*, para rehacerlo con ese tema (RN-49). Una pospuesta no vuelve a pendiente.
+- Al pedir la propuesta nueva, lo pospuesto va primero y lo ya completado no se vuelve a planificar (sólo entra en el repaso final). Lo hacen igual el motor de reglas y la IA, que recibe las dos listas en el pedido (SPEC 6.3).
 
 ### Editar y cancelar exámenes
 

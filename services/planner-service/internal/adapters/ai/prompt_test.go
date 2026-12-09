@@ -4,6 +4,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MichiSil/ProyectoEstudiario/services/planner-service/internal/app"
+	"github.com/MichiSil/ProyectoEstudiario/services/planner-service/internal/domain"
 )
 
 // Las franjas de hoy y del día del examen se recortan a lo que todavía se
@@ -78,5 +81,36 @@ func TestCeilQuarter(t *testing.T) {
 		if got := ceilQuarter(h).Format("15:04"); got != want {
 			t.Errorf("ceilQuarter(%s) = %s, se esperaba %s", in, got, want)
 		}
+	}
+}
+
+// SPEC 6.3: el pedido a la IA cuenta qué se completó y qué se pospuso.
+func TestUserPrompt_IncluyeElHistorial(t *testing.T) {
+	in := app.ProposalInput{
+		Subject: domain.Subject{Name: "Análisis II", Difficulty: domain.DifficultyMedium},
+		Exam:    domain.Exam{StartsAt: time.Date(2026, 10, 30, 10, 0, 0, 0, cba), Topics: []string{"Integrales", "Series", "Sucesiones"}},
+		Availability: domain.Availability{
+			Slots:                   []domain.Slot{{Weekday: time.Tuesday, StartMinute: 18 * 60, EndMinute: 21 * 60}},
+			MaxDailyMinutes:         120,
+			PreferredSessionMinutes: 90,
+			Location:                cba,
+		},
+		Now:             time.Date(2026, 10, 19, 10, 0, 0, 0, cba),
+		CompletedTopics: []string{"Integrales"},
+		PostponedTopics: []string{"Sucesiones"},
+	}
+	prompt := userPrompt(in)
+	for _, want := range []string{
+		"ya completó en un plan anterior (no los vuelvas a planificar como sesión de estudio; sólo pueden entrar en el repaso final): Integrales",
+		"pospuso (tienen que entrar en el plan, en las primeras sesiones): Sucesiones",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("falta en el prompt: %q\n%s", want, prompt)
+		}
+	}
+
+	in.CompletedTopics, in.PostponedTopics = nil, nil
+	if p := userPrompt(in); strings.Contains(p, "completó") || strings.Contains(p, "pospuso") {
+		t.Errorf("sin historial no tiene que mencionarlo:\n%s", p)
 	}
 }

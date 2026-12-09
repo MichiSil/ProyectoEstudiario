@@ -70,10 +70,19 @@ func (Engine) Generate(_ context.Context, in app.ProposalInput) (app.Proposal, e
 
 	// RN-07: la cantidad de sesiones crece con la dificultad y con lo que hay
 	// para estudiar (el material cargado o, si no hay, los temas del examen).
+	// Al replanificar, lo ya estudiado no se vuelve a planificar y lo
+	// pospuesto va primero (SPEC 6.3, RN-18, RN-49).
 	topics := cleanTopics(in.Exam.Topics)
+	materials := in.Materials
+	var h replanned
+	if len(materials) > 0 {
+		materials, h = replan(materials, func(m domain.Material) string { return m.Title }, in.CompletedTopics, in.PostponedTopics)
+	} else {
+		topics, h = replan(topics, func(t string) string { return t }, in.CompletedTopics, in.PostponedTopics)
+	}
 	units := len(topics)
-	if len(in.Materials) > 0 {
-		units = len(in.Materials)
+	if len(materials) > 0 {
+		units = len(materials)
 	}
 	wanted := baseSessions[in.Subject.Difficulty] + units/2
 	count := min(wanted, available)
@@ -82,16 +91,29 @@ func (Engine) Generate(_ context.Context, in app.ProposalInput) (app.Proposal, e
 		warnings = append(warnings, app.WarningInsufficientTime)
 	}
 
-	items := objectives(in.Exam.Modality, in.Materials, topics, count)
+	items := objectives(in.Exam.Modality, materials, topics, count, in.PostponedTopics)
 	what := fmt.Sprintf("el examen tiene %d temas", len(topics))
-	if len(in.Materials) > 0 {
-		what = fmt.Sprintf("hay %d materiales cargados para el examen", len(in.Materials))
+	if len(materials) > 0 {
+		what = fmt.Sprintf("hay %d materiales cargados para el examen", len(materials))
+	}
+	switch {
+	case h.skipped == 1:
+		what += " por estudiar (otro ya lo completaste)"
+	case h.skipped > 1:
+		what = fmt.Sprintf("%s por estudiar (otros %d ya los completaste)", what, h.skipped)
 	}
 	reasoning := fmt.Sprintf("%s recibió %d sesiones porque está marcada como %s y %s; el estudio empieza %d días antes del examen.",
 		in.Subject.Name, count, difficultyLabel(in.Subject.Difficulty), what, domain.AnticipationDays[in.Subject.Difficulty])
 	if count < wanted {
 		reasoning = fmt.Sprintf("%s Harían falta %d sesiones, pero antes del examen sólo hay lugar para %d: se juntaron temas.",
 			reasoning, wanted, count)
+	}
+
+	if h.postponed > 0 {
+		reasoning = fmt.Sprintf("%s Lo que pospusiste va primero.", reasoning)
+	}
+	if h.allDone {
+		reasoning = fmt.Sprintf("%s Ya completaste todos los temas: el plan es para repasarlos.", reasoning)
 	}
 
 	starts := spread(days, count)
@@ -106,6 +128,68 @@ func (Engine) Generate(_ context.Context, in app.ProposalInput) (app.Proposal, e
 		}
 	}
 	return app.Proposal{Drafts: drafts, GeneratedBy: domain.GeneratedByRules, Warnings: warnings}, nil
+}
+
+// replanned resume qué cambió al tener en cuenta el historial del examen.
+type replanned struct {
+	skipped   int  // temas completados que no se vuelven a planificar
+	postponed int  // temas pospuestos, que van primero
+	allDone   bool // estaban todos completados: se planifican todos, como repaso
+}
+
+// replan ordena lo que hay para estudiar según el historial del examen: saca
+// lo completado y pone primero lo pospuesto, en el orden en que estaba. Si
+// todo está completado, deja todo (el plan queda de repaso).
+func replan[T any](items []T, name func(T) string, completed, postponed []string) ([]T, replanned) {
+	done := map[string]bool{}
+	for _, t := range completed {
+		done[app.TopicKey(t)] = true
+	}
+	later := map[string]bool{}
+	for _, t := range postponed {
+		later[app.TopicKey(t)] = true
+	}
+	var first, rest []T
+	var h replanned
+	for _, it := range items {
+		key := app.TopicKey(name(it))
+		switch {
+		case later[key]:
+			first = append(first, it)
+			h.postponed++
+		case done[key]:
+			h.skipped++
+		default:
+			rest = append(rest, it)
+		}
+	}
+	out := append(first, rest...)
+	if len(out) == 0 {
+		return items, replanned{allDone: len(items) > 0}
+	}
+	return out, h
+}
+
+// postponedFirst pone primero lo que el estudiante pospuso, sin cambiar el
+// orden de lo demás (studyUnits ordena teóricos antes que prácticos, y lo
+// pospuesto tiene que ganarle a ese orden).
+func postponedFirst(units []unit, postponed []string) []unit {
+	if len(postponed) == 0 {
+		return units
+	}
+	later := map[string]bool{}
+	for _, t := range postponed {
+		later[app.TopicKey(t)] = true
+	}
+	var first, rest []unit
+	for _, u := range units {
+		if later[app.TopicKey(u.topic)] {
+			first = append(first, u)
+		} else {
+			rest = append(rest, u)
+		}
+	}
+	return append(first, rest...)
 }
 
 // breakMinutes es el descanso entre dos sesiones del mismo día.
@@ -216,8 +300,9 @@ type unit struct {
 // cargado: si no hay material, usa los temas del examen sin suponer si hay que
 // leer teoría o hacer ejercicios, salvo que la modalidad lo diga. Las últimas
 // sesiones son de repaso o simulacro (RN-07).
-func objectives(modality domain.ExamModality, materials []domain.Material, topics []string, count int) []item {
+func objectives(modality domain.ExamModality, materials []domain.Material, topics []string, count int, postponed []string) []item {
 	units, closing := studyUnits(modality, materials, topics)
+	units = postponedFirst(units, postponed)
 	review := 0
 	switch {
 	case count >= 5:
