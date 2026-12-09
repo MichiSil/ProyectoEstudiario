@@ -110,7 +110,7 @@ flowchart TB
     estudiario["<b>Estudiario</b><br/>[Sistema]<br/>Plan de estudio armado por IA y<br/>foro de resúmenes moderado"]
 
     ia["<b>Proveedor de IA</b><br/>[Sistema externo]<br/>Modelo de lenguaje que propone el plan"]
-    mail["<b>Servidor de mail</b><br/>[SMTP]<br/>Hoy es Mailpit, en local y en la nube:<br/>guarda los mails y no los envía a internet"]
+    mail["<b>Servidor de mail</b><br/>[SMTP]<br/>Mailpit en local (no envía a internet);<br/>en la nube, un proveedor real si está configurado"]
     grupoConsumidor["<b>Grupo 4: Agencia de viajes</b><br/>[Sistema externo]<br/>Consume nuestra capacidad:<br/>registro y consulta de documentos"]
     grupoProveedor["<b>Grupo 1: Gimnasio</b><br/>[Sistema externo]<br/>Programa de beneficios"]
 
@@ -118,7 +118,7 @@ flowchart TB
     admin -- "Aprueba, rechaza o elimina resúmenes<br/>[HTTPS]" --> estudiario
     estudiario -- "Pide la propuesta del plan<br/>[HTTPS]" --> ia
     estudiario -- "Mail al autor (moderación, cuenta nueva)<br/>[SMTP]" --> mail
-    mail -. "Sólo con un proveedor SMTP real" .-> estudiante
+    mail -. "Con un proveedor SMTP real (nube)" .-> estudiante
     grupoConsumidor -- "Registra y consulta guías de viaje<br/>[HTTPS, API key]" --> estudiario
     estudiario -- "Premia la participación<br/>[HTTPS]" --> grupoProveedor
 
@@ -160,7 +160,7 @@ flowchart TB
     end
 
     ia["<b>Proveedor de IA</b><br/>[Sistema externo]"]
-    mail["<b>Servidor de mail</b><br/>[SMTP: Mailpit, no envía a internet]"]
+    mail["<b>Servidor de mail</b><br/>[SMTP: Mailpit en local,<br/>proveedor real en la nube]"]
     grupoConsumidor["<b>Grupo 4: Agencia de viajes</b><br/>[Sistema externo]"]
     grupoProveedor["<b>Grupo 1: programa de beneficios</b><br/>[Sistema externo]"]
     agente["<b>Agente de IA</b><br/>[Cliente MCP]<br/>Opera en nombre del estudiante"]
@@ -215,7 +215,7 @@ flowchart TB
 - El **agente de IA** entra por el api-gateway con el JWT del estudiante, igual que el frontend, y usa las herramientas MCP de planner-service (`listar_materias`, `listar_examenes`, `proponer_plan`). Sólo ve los datos de ese estudiante y no puede confirmar: la propuesta la confirma el estudiante desde la app.
 - **Solr** y **Memcached** son almacenes derivados: si se pierden, se reconstruyen desde MongoDB.
 - **MinIO** lo usan forum-service (PDF de resúmenes y documentos) y planner-service (PDF del material), cada uno con su usuario y sus buckets: ninguno ve los archivos del otro.
-- El **servidor de mail** es Mailpit, en local y en la nube: recibe los mails por SMTP y los muestra en su página, pero no los envía a internet. Mandarlos de verdad requiere un proveedor SMTP con dominio verificado ([`deploy/azure/README.md`](../deploy/azure/README.md#limitaciones-conocidas)).
+- El **servidor de mail** es Mailpit en local: recibe los mails por SMTP y los muestra en su página, pero no los envía a internet. En la nube, con `SMTP_USERNAME` y `SMTP_PASSWORD`, notification-service y users-service mandan los mails por un proveedor real (por ejemplo Gmail), con STARTTLS y login; sin esas variables, también ahí van a Mailpit ([ADR-005](adr/ADR-005-comunicacion.md), [`deploy/azure/README.md`](../deploy/azure/README.md#limitaciones-conocidas)).
 
 ## 6. Despliegue
 

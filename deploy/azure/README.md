@@ -116,7 +116,12 @@ curl -s -o x.pdf -w '%{http_code}
 
 ## Limitaciones conocidas
 
-- **Los mails no salen a internet.** En la nube los mails (resumen publicado o rechazado, cuenta nueva de un autor de la agencia) los recibe Mailpit, igual que en local: se ven por el túnel de arriba (`mailpit:8025`). Mandarlos de verdad requiere un proveedor SMTP con dominio verificado y credenciales, que no tenemos.
+- **Mails reales: hay que configurarlos.** Sin proveedor, los mails (resumen publicado o rechazado, cuenta nueva de un autor de la agencia) los recibe Mailpit, igual que en local, y se ven por el túnel de arriba (`mailpit:8025`). Para que le lleguen al autor, notification-service y users-service se conectan a un proveedor real con STARTTLS y login ([ADR-005](../../docs/adr/ADR-005-comunicacion.md), actualización del 2026-12-09). Con Gmail:
+  1. En la cuenta de Gmail del grupo, activá la verificación en dos pasos y creá una **contraseña de aplicación** (*Cuenta de Google > Seguridad > Contraseñas de aplicaciones*).
+  2. Corré `bash setup.sh` en la VM: si `SMTP_USERNAME` está vacío, pregunta el usuario (la dirección de Gmail), el servidor (Enter para `smtp.gmail.com:587`) y la contraseña de aplicación, y arma `MAIL_FROM` con esa dirección. O cargalos a mano en el `.env` (`SMTP_ADDR`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM`) y reiniciá los dos servicios con `$C up -d notification-service users-service`.
+  3. Aprobá un resumen tuyo y fijate que el mail llegue. Si el usuario o la contraseña están mal, el log de notification-service lo dice ("rechazó el usuario o la contraseña") y los mails se reintentan; si no se corrige, quedan en `notifications.dlq` y salta `MensajesEnLaDLQ`.
+
+  Gmail manda hasta unos 500 mails por día desde una cuenta común: alcanza de sobra para la evaluación. Azure bloquea el puerto 25, por eso se usa el 587.
 - **Una sola VM.** Todo corre en una máquina: si se cae, se cae todo. Las dos instancias de forum-service protegen de la caída de un contenedor, no de la máquina.
 - **Prometheus y Jaeger sólo por túnel SSH.** No se publican: Prometheus no tiene login y Jaeger muestra datos de los pedidos. Grafana sí se publica, con login (ver *Grafana* en Operación).
 

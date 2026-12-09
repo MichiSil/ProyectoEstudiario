@@ -391,3 +391,33 @@ Dos partes de este ADR ya no describen el sistema. No se borran, para conservar 
 **1. Librería de RabbitMQ (sección 3.1).** Decía que se usaba la librería trabajada en clase (CLASE_4). Los servicios usan directamente **`github.com/rabbitmq/amqp091-go`**, el cliente oficial de RabbitMQ para Go, con un paquete `internal/broker` propio en cada servicio que consume (notification-service, users-service y forum-service). Los reintentos diferidos no los da una librería: cada `broker` publica el mensaje que falló en la cola `.retry` de su consumidor con un TTL igual a la espera y el número de intento en `x-retry-count`; al vencer, RabbitMQ lo devuelve a la cola original, y agotados los intentos va a la `.dlq` (sección 3.5). Es el mismo mecanismo que describía la sección 3, implementado en cada servicio, y no bloquea el consumo de los demás mensajes (lo que la sección *Consecuencias* pedía verificar de la librería de clase).
 
 **2. Capacidad para otro grupo en planner-service (secciones 1, 2.1 y 2.4).** El mapa de comunicaciones (filas *sistema de otro grupo → planner-service* y *planner-service → capacidad de otro grupo*), el timeout de la sección 2.1 y la fila *Generar un plan desde otro sistema (RF-13)* de la sección 2.4 corresponden a la capacidad que planner-service iba a publicar. **Se retiró el 2026-10-29** (RF-13 y CA-14 de la SPEC): la cátedra asignó como capacidad publicada el registro y la consulta de documentos, que expone **forum-service** en `/v1` ([ADR-014](ADR-014-contrato-documentos.md)), y como capacidad consumida el Club de Beneficios del Grupo 1, que usa **users-service** ([ADR-015](ADR-015-club-de-beneficios.md)). planner-service no recibe pedidos de otros sistemas ni llama a otro grupo: sólo atiende al frontend y al agente por MCP a través del api-gateway, y llama al proveedor de IA. El mapa vigente está en [ARCHITECTURE, sección 4](../ARCHITECTURE.md#4-comunicación-entre-componentes).
+
+## Actualización (2026-12-09): mails por un proveedor SMTP real en la nube
+
+**Problema.** En la nube los mails iban a Mailpit, que los guarda y no los envía: el autor nunca se enteraba de la moderación, y la persona de la agencia del Grupo 4 recibía una cuenta (RF-30) cuya contraseña no le llegaba. El sistema mandaba el mail "exactamente una vez" (RN-32) a un lugar que nadie leía. Los clientes de mail de notification-service y users-service hablaban SMTP sin login ni cifrado, que es lo único que acepta Mailpit y lo que ningún proveedor real acepta.
+
+**Decisión.** Los dos clientes (`internal/mail`) suman **STARTTLS y login (AUTH PLAIN)**, que se activan sólo si hay usuario configurado:
+
+| Variable | Local | Nube |
+|---|---|---|
+| `SMTP_ADDR` | `mailpit:1025` | El proveedor, por ejemplo `smtp.gmail.com:587` (Azure bloquea el puerto 25) |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | Vacías: sin login, como antes | El usuario y la contraseña de aplicación del proveedor, sólo en el `.env` de la VM (`setup.sh` los pregunta) |
+| `MAIL_FROM` | `Estudiario <no-reply@estudiario.local>` | Con Gmail, la misma dirección del usuario |
+
+- **Nunca se manda la contraseña sin cifrar:** con usuario, el cliente exige STARTTLS y verifica el certificado del servidor. Si el servidor no lo ofrece, no hace login y el envío falla (salvo un servidor local, para los tests).
+- **Un login rechazado es transitorio, no permanente.** No es un problema del mail sino de la configuración: se reintenta con la política de la sección 3.5 y, si no se corrige, el mensaje termina en la DLQ con el motivo ("rechazó el usuario o la contraseña") y salta `MensajesEnLaDLQ`. Una dirección inexistente (`5xx` en `RCPT TO`) sigue siendo permanente.
+- Sin `SMTP_USERNAME`, todo queda como estaba: en local, Mailpit; en una nube sin proveedor configurado, también.
+
+**Por qué Gmail con contraseña de aplicación.** No necesita dominio propio ni verificar un remitente: alcanza una cuenta del grupo con verificación en dos pasos. Manda unos 500 mails por día, de sobra para la evaluación. Cambiar a otro proveedor (Brevo, Mailgun) es cambiar las cuatro variables, sin tocar código.
+
+**Consecuencias.**
+
+- El autor recibe el mail de moderación y la persona de la agencia recibe su contraseña.
+- La contraseña de aplicación es un secreto más de la VM: va sólo en su `.env`, con permisos `600`, como las demás.
+- Gmail puede marcar como spam algunos mails de una cuenta nueva. Para un uso real habría que pasar a un proveedor transaccional con dominio verificado (SPF y DKIM).
+
+**Validación.**
+
+- Tests de los dos clientes con un servidor SMTP falso que ofrece STARTTLS (con el certificado de prueba de `httptest`) y exige login: con usuario cifra y después se autentica; una contraseña incorrecta da un error transitorio que nombra `SMTP_PASSWORD`; sin usuario no intenta el login; a un servidor remoto sin STARTTLS no le manda la contraseña.
+- Con el sistema levantado en local (sin usuario), aprobar un resumen sigue dejando el mail en Mailpit, sin errores: no cambia nada para quien desarrolla.
+- La prueba contra Gmail se hace en la VM al cargar las credenciales del grupo (`deploy/azure/README.md`).

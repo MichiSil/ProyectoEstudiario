@@ -10,6 +10,7 @@ package mail
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"mime"
@@ -21,7 +22,8 @@ import (
 	"time"
 )
 
-// SMTP manda mails a un servidor SMTP sin autenticación (Mailpit). Toda la
+// SMTP manda mails por SMTP: sin autenticación a Mailpit (local) o, con
+// Username, con STARTTLS y login a un proveedor real (la nube). Toda la
 // conversación respeta el deadline del contexto.
 //
 // Errores (ADR-005, 3.5):
@@ -32,8 +34,18 @@ type SMTP struct {
 	Addr    string // host:puerto
 	From    string // por ejemplo "Estudiario <no-reply@estudiario.local>"
 	HelloAs string // nombre que se presenta en EHLO; por defecto "users-service"
-	Now     func() time.Time
-	dialer  net.Dialer
+	// Username y Password activan el login (AUTH PLAIN) para un proveedor
+	// real (Gmail, Brevo). Sin usuario, se manda sin autenticación, como a
+	// Mailpit. Con usuario, la conexión se cifra con STARTTLS antes de mandar
+	// la contraseña: si el servidor no lo ofrece, no se manda (salvo a un
+	// servidor local, para los tests).
+	Username string
+	Password string
+	// TLSConfig es la configuración de STARTTLS; nil verifica el certificado
+	// del servidor contra el nombre de Addr.
+	TLSConfig *tls.Config
+	Now       func() time.Time
+	dialer    net.Dialer
 }
 
 // ErrPermanent marca un error que no se arregla reintentando (dirección
@@ -82,6 +94,9 @@ func (s *SMTP) Send(ctx context.Context, m Mail) error {
 	}
 	if err := c.Hello(hello); err != nil {
 		return classify("EHLO", err)
+	}
+	if err := s.login(c, host); err != nil {
+		return err
 	}
 	if err := c.Mail(from.Address); err != nil {
 		return classify("MAIL FROM", err)
@@ -138,6 +153,38 @@ func (s *SMTP) message(from, to *mail.Address, m Mail) []byte {
 
 // classify marca como permanentes las respuestas 5xx del servidor. Las 4xx y
 // los errores de red son transitorios.
+// login cifra la conexión y se autentica, sólo si hay usuario configurado.
+// Un login rechazado no es un error permanente del mail: es la configuración
+// (usuario o contraseña de aplicación), así que se reintenta y, si no se
+// corrige, termina en la DLQ con el motivo.
+func (s *SMTP) login(c *smtp.Client, host string) error {
+	if s.Username == "" {
+		return nil
+	}
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		cfg := s.TLSConfig
+		if cfg == nil {
+			cfg = &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+		}
+		if err := c.StartTLS(cfg); err != nil {
+			return fmt.Errorf("STARTTLS con el servidor de mail: %w", err)
+		}
+	} else if !isLocalhost(host) {
+		return errors.New("el servidor de mail no ofrece STARTTLS: no se manda la contraseña sin cifrar")
+	}
+	if ok, _ := c.Extension("AUTH"); !ok {
+		return errors.New("el servidor de mail no ofrece AUTH y hay usuario configurado (SMTP_USERNAME)")
+	}
+	if err := c.Auth(smtp.PlainAuth("", s.Username, s.Password, host)); err != nil {
+		return fmt.Errorf("el servidor de mail rechazó el usuario o la contraseña (SMTP_USERNAME, SMTP_PASSWORD): %v", err)
+	}
+	return nil
+}
+
+func isLocalhost(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
 func classify(step string, err error) error {
 	var tp *textproto.Error
 	if errors.As(err, &tp) && tp.Code >= 500 {
