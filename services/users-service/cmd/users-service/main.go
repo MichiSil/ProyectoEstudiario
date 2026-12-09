@@ -122,8 +122,11 @@ func run(logger *slog.Logger) error {
 	// Eventos de forum-service por RabbitMQ (ADR-005): puntos por resumen
 	// aprobado y cuentas de los autores de la agencia de viajes.
 	accounts := &service.Accounts{
-		Repo:   repo,
-		Mailer: &mail.SMTP{Addr: env("SMTP_ADDR", "mailpit:1025"), From: env("MAIL_FROM", "Estudiario <no-reply@estudiario.local>")},
+		Repo: repo,
+		// SMTP_USERNAME y SMTP_PASSWORD vacíos en local (Mailpit); en la nube,
+		// los de un proveedor real.
+		Mailer: &mail.SMTP{Addr: env("SMTP_ADDR", "mailpit:1025"), From: env("MAIL_FROM", "Estudiario <no-reply@estudiario.local>"),
+			Username: os.Getenv("SMTP_USERNAME"), Password: os.Getenv("SMTP_PASSWORD")},
 		Logger: logger,
 		AppURL: env("APP_URL", "http://localhost:5173"),
 	}

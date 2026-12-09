@@ -127,6 +127,23 @@ if [ -z "$(valor CLUB_API_KEY)" ]; then
   echo
   [ -n "$CLUB_KEY" ] && poner CLUB_API_KEY "$CLUB_KEY"
 fi
+
+# Mails reales (opcional, ADR-005): sin usuario, los mails van a Mailpit y no
+# salen a internet. Con un proveedor SMTP (por ejemplo Gmail con una
+# contraseña de aplicación) le llegan al autor. Azure bloquea el puerto 25:
+# se usa el 587, con STARTTLS.
+if [ -z "$(valor SMTP_USERNAME)" ]; then
+  read -rp "Usuario SMTP para mandar mails de verdad (Enter para seguir con Mailpit): " SMTP_USER
+  if [ -n "$SMTP_USER" ]; then
+    read -rp "Servidor SMTP (Enter para smtp.gmail.com:587): " SMTP_HOST
+    read -rsp "Contraseña SMTP (en Gmail, la contraseña de aplicación): " SMTP_PASS
+    echo
+    poner SMTP_ADDR "${SMTP_HOST:-smtp.gmail.com:587}"
+    poner SMTP_USERNAME "$SMTP_USER"
+    poner SMTP_PASSWORD "$SMTP_PASS"
+    poner MAIL_FROM "\"Estudiario <$SMTP_USER>\""
+  fi
+fi
 chmod 600 .env
 
 # 5. Levantar todo.

@@ -403,7 +403,7 @@ El esquema del índice está versionado en [`schema.json`](services/forum-servic
 
 ### Notificaciones por mail
 
-Cuando el administrador aprueba o rechaza un resumen, el autor recibe **un único mail**: "tu resumen fue publicado" o "tu resumen fue rechazado", con el motivo (RF-23, RF-24, RN-32). En local los mails no salen de tu máquina: los recibe **Mailpit** y se ven en http://localhost:8025.
+Cuando el administrador aprueba o rechaza un resumen, el autor recibe **un único mail**: "tu resumen fue publicado" o "tu resumen fue rechazado", con el motivo (RF-23, RF-24, RN-32). En local los mails no salen de tu máquina: los recibe **Mailpit** y se ven en http://localhost:8025. En la nube, con un proveedor configurado (`SMTP_USERNAME` y `SMTP_PASSWORD`, por ejemplo Gmail con una contraseña de aplicación), le llegan de verdad al autor: cómo configurarlo está en [`deploy/azure/README.md`](deploy/azure/README.md#limitaciones-conocidas).
 
 ```mermaid
 flowchart LR

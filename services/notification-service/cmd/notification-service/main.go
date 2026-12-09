@@ -96,6 +96,9 @@ func run(logger *slog.Logger) error {
 	mailer := &mail.SMTP{
 		Addr: env("SMTP_ADDR", "localhost:1025"),
 		From: env("MAIL_FROM", "Estudiario <no-reply@estudiario.local>"),
+		// Vacíos en local (Mailpit); en la nube, los de un proveedor real.
+		Username: os.Getenv("SMTP_USERNAME"),
+		Password: os.Getenv("SMTP_PASSWORD"),
 	}
 	handler := &consumer.Handler{Store: store, Mailer: mailer, Logger: logger}
 	// Si RabbitMQ no está, el consumidor espera y reintenta: el servicio arranca igual.

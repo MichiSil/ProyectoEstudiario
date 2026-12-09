@@ -128,7 +128,11 @@ services:
       CLUB_BASE_URL: ${CLUB_BASE_URL:-https://metalfitness-club.vercel.app/partner-api}
       CLUB_API_KEY: ${CLUB_API_KEY:-}
       # Mail con la contraseña de los autores de la agencia (en local, Mailpit).
-      SMTP_ADDR: mailpit:1025
+      # Mailpit en local. En la nube, con SMTP_USERNAME y SMTP_PASSWORD, un
+      # proveedor real con STARTTLS (ADR-005, actualización del 2026-12-09).
+      SMTP_ADDR: ${SMTP_ADDR:-mailpit:1025}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       MAIL_FROM: ${MAIL_FROM:-Estudiario <no-reply@estudiario.local>}
       APP_URL: ${APP_URL:-http://localhost:5173}
     healthcheck:
@@ -242,7 +246,11 @@ services:
       # Consume notifications.summary-moderation y publica en notifications.retry y notifications.dlq (ADR-005).
       RABBITMQ_URL: amqp://${NOTIFICATION_RABBITMQ_USER}:${NOTIFICATION_RABBITMQ_PASSWORD}@rabbitmq:5672/
       # Mailpit en local: los mails se ven en http://localhost:8025.
-      SMTP_ADDR: mailpit:1025
+      # Mailpit en local. En la nube, con SMTP_USERNAME y SMTP_PASSWORD, un
+      # proveedor real con STARTTLS (ADR-005, actualización del 2026-12-09).
+      SMTP_ADDR: ${SMTP_ADDR:-mailpit:1025}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       MAIL_FROM: ${MAIL_FROM:-Estudiario <no-reply@estudiario.local>}
       # Trazas: cada mensaje sigue la traza del pedido que lo generó (ADR-011).
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
