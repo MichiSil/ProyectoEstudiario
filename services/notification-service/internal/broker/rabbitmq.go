@@ -161,10 +161,15 @@ func (c *Consumer) consume(ctx context.Context) error {
 }
 
 func (c *Consumer) process(ctx context.Context, out *amqp.Channel, d amqp.Delivery, retryQueue, dlq string) {
+	queueName, _, _ := c.names()
+	// El procesamiento sigue la traza del pedido que generó el evento
+	// (traceparent en los encabezados, ADR-011).
+	ctx, span := startConsume(ctx, d, queueName)
 	retries := retryCount(d.Headers)
 	decision := c.Handler.Handle(ctx, consumer.Message{Body: d.Body, MessageID: d.MessageId, Retries: retries})
 
 	var err error
+	defer func() { endConsume(span, decision, err) }()
 	switch decision.Action {
 	case consumer.Retry:
 		err = c.forward(ctx, out, d, retryQueue, retries+1, decision)

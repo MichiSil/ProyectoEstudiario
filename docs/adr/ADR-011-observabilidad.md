@@ -352,3 +352,34 @@ La actualización del 2026-12-08 dejó una consecuencia abierta: *"las alertas s
 | `docker compose stop prometheus` | `200` en 82 ms, `alerts: []`, `alertsError: "no se pudo conectar con Prometheus"`, los seis servicios en `ok` |
 
 Los tests del gateway (`internal/status/alerts_test.go`) cubren la lectura y el orden, que las inactivas no vayan, la lista vacía, y Prometheus sin configurar, caído, colgado, con error y con un cuerpo que no se entiende.
+
+## Actualización (2026-12-09): la traza sigue por RabbitMQ y llega a notification-service
+
+**Problema.** La traza terminaba en forum-service. Lo que pasa después de moderar (el mail, los puntos del Club, el índice) no se veía en Jaeger: los eventos no llevaban `traceparent` y notification-service no tenía OpenTelemetry. Había que seguirlo por el `correlationId` de los logs, servicio por servicio.
+
+**Por qué no alcanza con mandar el `traceparent` al publicar.** El evento no se publica en el pedido que modera: lo publica el relay del *outbox* después, a veces desde la otra instancia ([ADR-005](ADR-005-comunicacion.md), 3.3), cuando esa traza ya terminó. Por eso la traza se guarda con el evento.
+
+**Cómo queda.**
+
+| Paso | Qué hace |
+|---|---|
+| Al moderar o calificar | forum-service guarda en el evento del *outbox* el `traceparent` del pedido (campo `traceparent`, junto al `correlationId`). |
+| Al publicar | El relay continúa esa traza con un span `rabbitmq.publish <tipo de evento>` (*producer*) y manda su `traceparent` en los **encabezados** del mensaje. El cuerpo del evento no cambia. |
+| Al consumir | notification-service, users-service y el indexador del foro leen el encabezado y abren `rabbitmq.consume <cola>` (*consumer*) como hijo, con el `eventId`, el tipo y el resultado (`ack`, `reintento` o `dlq`; con error si va a la DLQ). Lo que hace el consumidor (por ejemplo, la llamada al Club) queda adentro. Un reintento conserva el encabezado. |
+| El mail | notification-service ahora tiene OpenTelemetry (`OTEL_EXPORTER_OTLP_ENDPOINT`), un span `smtp.send` por envío y el `traceId` en los logs de cada mensaje. El span no lleva la dirección del destinatario: es un dato personal. |
+
+**Validación** (sistema levantado con `docker compose up --build`): un estudiante sube un resumen y el admin lo aprueba. En Jaeger, una sola traza:
+
+| Tiempo | Servicio | Span |
+|---|---|---|
+| 0 ms | api-gateway | `POST /api/forum/admin/summaries/{id}/approve` |
+| 1 ms | forum-service | el pedido de aprobar |
+| 148 ms | forum-service | `rabbitmq.publish summary.approved` (dos: lo publican las dos instancias) |
+| 182 ms | users-service | `rabbitmq.consume users.benefits` |
+| 182 ms | forum-service | `rabbitmq.consume forum.search-indexer` |
+| 184 ms | notification-service | `rabbitmq.consume notifications.summary-moderation` |
+| 212 ms | notification-service | `smtp.send` |
+
+El segundo evento publicado se ve también: en notification-service termina en un reintento (el primero todavía estaba mandando el mail), como define el [ADR-005](ADR-005-comunicacion.md). Tests: el `traceparent` va y vuelve entre el *outbox*, los encabezados y el consumidor (`internal/tracing` del foro), y cada consumidor sigue la traza del mensaje (`internal/broker`, en los tres servicios).
+
+**Lo que sigue sin span propio:** las consultas a MongoDB, Solr, Memcached y MinIO, y a PostgreSQL salvo la confirmación del plan. Su tiempo queda dentro del span del pedido o del mensaje.

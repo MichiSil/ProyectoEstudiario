@@ -77,14 +77,18 @@ type FileRef struct {
 // cambio de estado, con el formato del ADR-005 (3.2). Lo publica el relay a
 // RabbitMQ y marca PublishedAt.
 type OutboxEvent struct {
-	EventID       string         `bson:"eventId"`
-	EventType     string         `bson:"eventType"`
-	EventVersion  int            `bson:"eventVersion"`
-	OccurredAt    time.Time      `bson:"occurredAt"`
-	Producer      string         `bson:"producer"`
-	CorrelationID string         `bson:"correlationId,omitempty"`
-	Data          map[string]any `bson:"data"`
-	PublishedAt   *time.Time     `bson:"publishedAt"`
+	EventID       string    `bson:"eventId"`
+	EventType     string    `bson:"eventType"`
+	EventVersion  int       `bson:"eventVersion"`
+	OccurredAt    time.Time `bson:"occurredAt"`
+	Producer      string    `bson:"producer"`
+	CorrelationID string    `bson:"correlationId,omitempty"`
+	// TraceParent es la traza del pedido que generó el evento (W3C), para que
+	// el relay y los consumidores la continúen (ADR-011). No va en el cuerpo
+	// del mensaje: viaja como encabezado.
+	TraceParent string         `bson:"traceparent,omitempty"`
+	Data        map[string]any `bson:"data"`
+	PublishedAt *time.Time     `bson:"publishedAt"`
 }
 
 // Tipos de evento (ADR-005).

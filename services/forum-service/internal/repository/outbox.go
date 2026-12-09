@@ -9,6 +9,7 @@ import (
 
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/correlation"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/model"
+	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/tracing"
 )
 
 // UnpublishedEvents devuelve hasta limit eventos del outbox que todavía no se
@@ -69,6 +70,7 @@ func ratedEvent(ctx context.Context, summaryID string, at time.Time) model.Outbo
 		OccurredAt:    at,
 		Producer:      "forum-service",
 		CorrelationID: correlation.ID(ctx),
+		TraceParent:   tracing.TraceParent(ctx),
 		Data:          map[string]any{"summaryId": summaryID, "ratedAt": at},
 	}
 }
@@ -89,6 +91,9 @@ func ratedEventExpr(ev model.OutboxEvent) bson.D {
 	}
 	if ev.CorrelationID != "" {
 		doc = append(doc, bson.E{Key: "correlationId", Value: lit(ev.CorrelationID)})
+	}
+	if ev.TraceParent != "" {
+		doc = append(doc, bson.E{Key: "traceparent", Value: lit(ev.TraceParent)})
 	}
 	return append(doc,
 		bson.E{Key: "data", Value: bson.D{

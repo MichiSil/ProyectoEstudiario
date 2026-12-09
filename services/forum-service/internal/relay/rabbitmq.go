@@ -10,8 +10,13 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/model"
+	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/tracing"
 )
 
 // Exchange es el exchange de eventos de forum-service (ADR-005, 3.1). Lo crea
@@ -35,7 +40,30 @@ type RabbitMQ struct {
 
 // Publish publica el evento como mensaje persistente, con la routing key igual
 // al tipo de evento y el eventId como message_id, y espera el ack del broker.
-func (r *RabbitMQ) Publish(ctx context.Context, ev model.OutboxEvent) error {
+//
+// La publicación es un span de la traza del pedido que generó el evento (el
+// traceparent guardado en el outbox), y el mensaje lleva el traceparent de ese
+// span en sus encabezados: así los consumidores siguen la misma traza.
+func (r *RabbitMQ) Publish(ctx context.Context, ev model.OutboxEvent) (err error) {
+	ctx, span := otel.Tracer("forum-service/relay").Start(tracing.WithTraceParent(ctx, ev.TraceParent),
+		"rabbitmq.publish "+ev.EventType,
+		trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(
+			attribute.String("messaging.system", "rabbitmq"),
+			attribute.String("messaging.destination.name", Exchange),
+			attribute.String("messaging.rabbitmq.destination.routing_key", ev.EventType),
+			attribute.String("messaging.message.id", ev.EventID),
+		))
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
+	headers := amqp.Table{}
+	tracing.Inject(ctx, headers)
+
 	body, err := json.Marshal(Envelope(ev))
 	if err != nil {
 		return fmt.Errorf("evento %s: %w", ev.EventID, err)
@@ -54,6 +82,7 @@ func (r *RabbitMQ) Publish(ctx context.Context, ev model.OutboxEvent) error {
 		exchange = Exchange
 	}
 	confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, exchange, ev.EventType, false, false, amqp.Publishing{
+		Headers:       headers,
 		ContentType:   "application/json",
 		DeliveryMode:  amqp.Persistent,
 		MessageId:     ev.EventID,

@@ -15,6 +15,11 @@ import (
 	"net/textproto"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/MichiSil/ProyectoEstudiario/services/notification-service/internal/consumer"
 	"github.com/MichiSil/ProyectoEstudiario/services/notification-service/internal/event"
 )
@@ -35,7 +40,20 @@ type SMTP struct {
 }
 
 // Send manda el mail.
-func (s *SMTP) Send(ctx context.Context, m consumer.Mail) error {
+func (s *SMTP) Send(ctx context.Context, m consumer.Mail) (err error) {
+	// El envío es un span de la traza del mensaje. No lleva la dirección del
+	// destinatario: es un dato personal (ADR-011).
+	ctx, span := otel.Tracer("notification-service/smtp").Start(ctx, "smtp.send",
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("server.address", s.Addr)))
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
+
 	from, err := s.from()
 	if err != nil {
 		return err

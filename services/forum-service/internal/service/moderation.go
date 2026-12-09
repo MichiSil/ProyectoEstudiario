@@ -8,6 +8,7 @@ import (
 
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/correlation"
 	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/model"
+	"github.com/MichiSil/ProyectoEstudiario/services/forum-service/internal/tracing"
 )
 
 // MaxReasonLen es el largo máximo del motivo de rechazo.
@@ -153,6 +154,7 @@ func (s *Service) event(ctx context.Context, eventType string, at time.Time, dat
 		OccurredAt:    at,
 		Producer:      "forum-service",
 		CorrelationID: correlation.ID(ctx),
+		TraceParent:   tracing.TraceParent(ctx),
 		Data:          data,
 	}
 }

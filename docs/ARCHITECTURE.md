@@ -239,14 +239,13 @@ flowchart LR
 
 ## 7. Observabilidad
 
-- **Logs** en JSON con `correlationId`, `traceId`, servicio e instancia en todos los servicios: un pedido se sigue en los logs de todos los servicios con un solo id.
+- **Logs** en JSON con `correlationId`, `traceId`, servicio e instancia: un pedido se sigue en los logs de todos los servicios con un solo id. En notification-service, los logs de cada mensaje llevan el `traceId` de la traza que lo generó.
 - **Trazas** distribuidas con OpenTelemetry en Jaeger (W3C `traceparent`). Lo que se ve hoy en una traza:
   - el pedido en el api-gateway, su llamada al servicio y el pedido en el servicio (api-gateway, users-service, planner-service y las dos instancias de forum-service);
   - la llamada al proveedor de IA desde planner-service (span `ia POST <host>`, con el modelo; si la IA falla, el span queda con error y el del pedido dice que el plan salió por reglas);
   - la llamada al Club de Beneficios desde users-service;
-  - de la base, sólo la confirmación del plan (`postgres.confirm_plan`). El resto de las consultas a PostgreSQL, MongoDB, Solr, Memcached y MinIO no tiene span propio: su tiempo queda dentro del span del pedido.
-
-  **Pendiente:** notification-service no tiene trazas, y la traza no pasa por RabbitMQ (los eventos no llevan `traceparent`), así que lo que pasa después de publicar un evento no se ve en la misma traza. Se sigue por el `correlationId` de los logs.
+  - de la base, sólo la confirmación del plan (`postgres.confirm_plan`). El resto de las consultas a PostgreSQL, MongoDB, Solr, Memcached y MinIO no tiene span propio: su tiempo queda dentro del span del pedido;
+  - **lo que pasa después de un evento**, en la misma traza: forum-service guarda el `traceparent` del pedido en el evento del *outbox*, el relay lo publica (`rabbitmq.publish summary.approved`) con el `traceparent` en los encabezados del mensaje, y cada consumidor abre su span como hijo (`rabbitmq.consume <cola>` en notification-service, users-service y el indexador del foro). En notification-service, el envío del mail es otro span (`smtp.send`). Así una aprobación se ve de punta a punta: pedido → publicación → mail, puntos del Club e índice ([ADR-011](adr/ADR-011-observabilidad.md), actualización del 2026-12-09).
 - **Métricas, tablero y alertas:** la estrategia, el objetivo de servicio y los criterios de alerta están en el [ADR-011](adr/ADR-011-observabilidad.md).
 
 ## 8. Limitaciones conocidas y deuda técnica
@@ -288,7 +287,7 @@ Lo que sabemos que el sistema no resuelve, o resuelve a medias, y aceptamos para
 |---|---|---|---|
 | **El balanceo está programado en el api-gateway, con una lista fija de instancias.** | Agregar una tercera instancia implica cambiar la configuración y reiniciar el gateway. No hay escalado automático. | Es simple y hace visible el mecanismo que pide el enunciado. En la nube lo complementa Caddy. | [012](adr/ADR-012-balanceo-de-carga.md) |
 | **El límite medido es la CPU de la máquina, compartida por todos los componentes.** Dentro de ella, el que más consume es el api-gateway (1,2 a 1,5 CPU), porque todo pasa por él. PostgreSQL es el límite sólo del flujo del plan medido aislado. | Con el sistema completo, de 50 a 100 usuarios simultáneos el throughput casi no crece y la latencia se duplica. La VM de la nube tiene bastante menos CPU que la máquina donde se midió. | Alcanza para la demanda estimada y para la evaluación. Las mejoras propuestas son muestrear las trazas, una VM más grande y separar las bases. | [013](adr/ADR-013-capacidad-y-costos.md#actualización-2026-11-10-sistema-completo) |
-| **Las trazas no cruzan RabbitMQ.** Los eventos no llevan `traceparent` y notification-service no tiene trazas. | Lo que pasa después de publicar un evento (mail, puntos, índice) no se ve en la misma traza de Jaeger. | Se sigue por el `correlationId` de los logs. | [011](adr/ADR-011-observabilidad.md) |
+| **Las consultas a las bases no tienen span propio** (salvo la confirmación del plan). La traza sí cruza RabbitMQ y llega a notification-service (actualización del 2026-12-09). | En Jaeger, el tiempo de MongoDB, PostgreSQL, Solr, Memcached y MinIO queda dentro del span del pedido o del mensaje, sin separarlo. | El cuello de botella medido se ve igual en la latencia de cada ruta; instrumentar cada driver suma dependencias y spans por pedido. | [011](adr/ADR-011-observabilidad.md) |
 | **La IA no lee el PDF del material.** | Para armar el plan, el agente de IA recibe el título y el texto escrito del material, no el contenido del PDF adjunto. Si el estudiante sólo sube el PDF, la IA no sabe qué temas tiene. | Mandar el texto del PDF agrandaría mucho el pedido y el tiempo de respuesta. El formulario pide escribir los temas en *¿Qué tiene?*. | [003](adr/ADR-003-persistencia.md#actualización-2026-11-10-pdf-del-material) |
 | **No se busca dentro del PDF, y la materia es texto libre.** | Un resumen sólo se encuentra por título, descripción o materia; "Análisis II" y "Análisis Matemático II" son materias distintas. | La búsqueda por texto lo mitiga en parte. | [006](adr/ADR-006-busqueda.md) |
 

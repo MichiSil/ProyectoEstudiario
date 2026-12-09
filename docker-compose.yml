@@ -244,6 +244,8 @@ services:
       # Mailpit en local: los mails se ven en http://localhost:8025.
       SMTP_ADDR: mailpit:1025
       MAIL_FROM: ${MAIL_FROM:-Estudiario <no-reply@estudiario.local>}
+      # Trazas: cada mensaje sigue la traza del pedido que lo generó (ADR-011).
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8084/health"]
       interval: 10s

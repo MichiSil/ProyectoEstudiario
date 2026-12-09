@@ -227,10 +227,14 @@ func (c *Consumer) consume(ctx context.Context) error {
 
 // process aplica la decisión del Handler y devuelve si pidió pausa.
 func (c *Consumer) process(ctx context.Context, out *amqp.Channel, d amqp.Delivery) (pause bool) {
+	// El procesamiento sigue la traza del pedido que generó el evento
+	// (traceparent en los encabezados, ADR-011).
+	ctx, span := startConsume(ctx, d, c.Queue)
 	retries := retryCount(d.Headers)
 	decision := c.Handler.Handle(ctx, consumer.Message{Body: d.Body, MessageID: d.MessageId, Retries: retries})
 
 	var err error
+	defer func() { endConsume(span, decision, err) }()
 	switch decision.Action {
 	case consumer.Retry:
 		err = c.forward(ctx, out, d, c.RetryQueue, retries+1, decision)
