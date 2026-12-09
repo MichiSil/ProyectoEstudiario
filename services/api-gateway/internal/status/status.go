@@ -57,6 +57,12 @@ type Response struct {
 	CheckedAt  string    `json:"checkedAt"`
 	GrafanaURL string    `json:"grafanaUrl"`
 	Services   []Service `json:"services"`
+	// Alerts son las alertas de Prometheus activas (firing o pending). Nunca es
+	// null: sin alertas es una lista vacía.
+	Alerts []Alert `json:"alerts"`
+	// AlertsError explica por qué no se pudieron leer las alertas (Prometheus
+	// caído o sin configurar). Vacío si se leyeron bien.
+	AlertsError string `json:"alertsError,omitempty"`
 }
 
 // Checker consulta los servicios.
@@ -67,6 +73,9 @@ type Checker struct {
 	Client     *http.Client
 	Timeout    time.Duration // por chequeo; 0 usa CheckTimeout
 	Now        func() time.Time
+	// Prometheus es la dirección de Prometheus, de donde se leen las alertas
+	// activas. Si es nil, la respuesta avisa que no hay alertas configuradas.
+	Prometheus *url.URL
 }
 
 // Check consulta todos los servicios en paralelo y devuelve el resultado en el
@@ -79,7 +88,16 @@ func (c *Checker) Check(ctx context.Context) Response {
 	services := make([]Service, len(c.Targets)+1)
 	services[0] = Service{Name: c.Self, Instance: c.Self, Status: StatusOK}
 
-	var wg sync.WaitGroup
+	var (
+		wg        sync.WaitGroup
+		alerts    []Alert
+		alertsErr string
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		alerts, alertsErr = c.alerts(ctx)
+	}()
 	for i, t := range c.Targets {
 		wg.Add(1)
 		go func(i int, t Target) {
@@ -90,9 +108,11 @@ func (c *Checker) Check(ctx context.Context) Response {
 	wg.Wait()
 
 	return Response{
-		CheckedAt:  now().UTC().Format(time.RFC3339),
-		GrafanaURL: c.GrafanaURL,
-		Services:   services,
+		CheckedAt:   now().UTC().Format(time.RFC3339),
+		GrafanaURL:  c.GrafanaURL,
+		Services:    services,
+		Alerts:      alerts,
+		AlertsError: alertsErr,
 	}
 }
 

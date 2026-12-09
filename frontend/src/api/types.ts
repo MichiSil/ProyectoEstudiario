@@ -231,8 +231,27 @@ export interface ServiceStatus {
   detail?: string
 }
 
+/** firing: disparada. pending: la condición se cumple, pero todavía no pasó su plazo. */
+export type AlertState = 'firing' | 'pending'
+
+/** Una alerta activa de Prometheus (deploy/prometheus/alerts.yml). */
+export interface ActiveAlert {
+  name: string
+  /** critical o warning. */
+  severity: string
+  state: AlertState
+  /** Desde cuándo se cumple la condición (ISO). */
+  since: string
+  summary?: string
+  description?: string
+}
+
 export interface SystemStatus {
   checkedAt: string
   grafanaUrl: string
   services: ServiceStatus[]
+  /** Alertas activas, las disparadas primero. Lista vacía si no hay. */
+  alerts: ActiveAlert[]
+  /** Por qué no se pudieron leer las alertas (por ejemplo, Prometheus caído). */
+  alertsError?: string
 }
