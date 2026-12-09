@@ -322,6 +322,37 @@ Capturas: [mensaje publicado](../observabilidad/16-dlq-users-mensaje-publicado.j
 
 **Corregido en el mismo día.** En la misma prueba, `IndexadorEnLaDLQ` no se disparó aunque el evento llegó a `forum.search-indexer.dlq`: `forum_search_index_events_total` no arrancaba en 0, y su serie `dlq` apareció directamente en 1, que `increase()` no cuenta como aumento. Desde [#83](https://github.com/MichiSil/ProyectoEstudiario/pull/83) sus cuatro resultados arrancan en 0, con test y casos de promtool para la alerta.
 
+## Actualización (2026-12-09): alertas activas en la pantalla "Estado del sistema"
+
+La actualización del 2026-12-08 dejó una consecuencia abierta: *"las alertas siguen sin canal de aviso; alguien tiene que mirar"*, y en la pantalla del admin sólo estaba el estado de los servicios, no las alertas. Se evaluaron tres opciones:
+
+1. **Mostrar las alertas activas en la pantalla "Estado del sistema" (elegida).** No suma componentes ni depende de un servidor de mail real, y las pone en la app que el administrador ya usa.
+2. **Que Grafana mande mails.** Es configuración, pero en la nube los mails van a Mailpit y no salen a internet ([ARCHITECTURE](../ARCHITECTURE.md)): sin un proveedor SMTP real nadie los recibiría.
+3. **Alertmanager.** Es el componente estándar para avisar por mail o chat, pero suma un contenedor a una VM de 4 GB y tiene el mismo problema del mail.
+
+**Cómo queda.**
+
+- El api-gateway lee las alertas de `GET /api/v1/alerts` de Prometheus (`PROMETHEUS_URL`, `http://prometheus:9090` dentro de Docker, también en la nube) y las suma a la respuesta de `GET /api/admin/status`. Se consulta **en paralelo** con los `/health`, con el mismo timeout de 2 s y sin reintentos.
+- Sólo van las activas: `firing` (disparada) y `pending` (la condición se cumple pero todavía no pasó su `for`). De cada una: nombre, severidad, estado, desde cuándo y el `summary` y la `description` de [`alerts.yml`](../../deploy/prometheus/alerts.yml). Vienen ordenadas: primero las disparadas, después las críticas, después las más viejas.
+- Si Prometheus no responde, `alerts` llega vacía y `alertsError` dice por qué. El estado de los servicios no cambia: que Prometheus esté caído no es una falla de los servicios.
+- La pantalla suma una tarjeta **Alertas**, debajo del resumen: *Disparada* o *Por dispararse*, *Crítica* si corresponde, el texto de la alerta y hace cuánto empezó. Sin alertas dice "No hay alertas activas"; si no se pudieron leer, lo avisa sin ocultar los servicios. Grafana sigue siendo el lugar del historial.
+
+**Consecuencias.**
+
+- El administrador ve en la app lo mismo que Prometheus está alertando, al minuto y sin entrar a Grafana. Sigue sin haber un **aviso activo**: si nadie abre la pantalla, nadie se entera. Para eso hace falta un proveedor de mail real y, con él, la opción 2.
+- Prometheus no tiene login y no se publica: lo lee sólo el gateway, por la red interna de Docker, y sólo para el rol `admin`.
+
+**Validación** (sistema levantado con `docker compose up --build`):
+
+| Prueba | Resultado |
+|---|---|
+| Todo arriba | `alerts: []`; la pantalla dice "No hay alertas activas" |
+| `docker compose stop forum-service-2`, a los 25 s | `ServicioSinResponder` e `InstanciaDelForoFueraDeRotacion` en `pending` (*Por dispararse*) |
+| A los 85 s | Las dos en `firing` (*Disparada*, *Crítica*), con su texto y "empezó hace 1 minuto" |
+| `docker compose stop prometheus` | `200` en 82 ms, `alerts: []`, `alertsError: "no se pudo conectar con Prometheus"`, los seis servicios en `ok` |
+
+Los tests del gateway (`internal/status/alerts_test.go`) cubren la lectura y el orden, que las inactivas no vayan, la lista vacía, y Prometheus sin configurar, caído, colgado, con error y con un cuerpo que no se entiende.
+
 ## Actualización (2026-12-09): la traza sigue por RabbitMQ y llega a notification-service
 
 **Problema.** La traza terminaba en forum-service. Lo que pasa después de moderar (el mail, los puntos del Club, el índice) no se veía en Jaeger: los eventos no llevaban `traceparent` y notification-service no tenía OpenTelemetry. Había que seguirlo por el `correlationId` de los logs, servicio por servicio.

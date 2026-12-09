@@ -150,7 +150,7 @@ stateDiagram-v2
     Desactualizado --> Cancelado: el examen se cancela
 ```
 
-Una **sesión** confirmada puede estar *pendiente*, *completada* o *pospuesta*. Una sesión pospuesta libera su horario y su tema vuelve a considerarse en la próxima replanificación.
+Una **sesión** confirmada puede estar *pendiente*, *completada* o *pospuesta*. Una sesión pospuesta libera su horario y su tema vuelve a considerarse en la próxima replanificación. Al replanificar un examen, la propuesta tiene en cuenta lo que ya pasó con sus sesiones: los temas pospuestos van primero, y los que ya tienen una sesión completada no se vuelven a planificar como estudio (sí entran en el repaso final). Si todos los temas están completados, la propuesta es para repasarlos. *(Implementado el 2026-12-09: antes la propuesta volvía a planificar todos los temas del examen.)*
 
 ## 7. Foro de resúmenes
 

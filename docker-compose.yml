@@ -46,6 +46,8 @@ services:
       # consulta el /health de notification-service y devuelve el link a Grafana.
       NOTIFICATION_SERVICE_URL: http://notification-service:8084
       GRAFANA_PUBLIC_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
+      # Las alertas activas que muestra la pantalla se leen de Prometheus.
+      PROMETHEUS_URL: http://prometheus:9090
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       # Secreto para validar los JWT y secreto compartido con planner-service y users-service.
       JWT_SECRET: ${JWT_SECRET:?falta JWT_SECRET en el .env (ver .env.example)}

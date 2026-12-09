@@ -468,7 +468,18 @@ func (s *Service) ProposePlan(ctx context.Context, studentID, examID string) (do
 	// revisarla y confirmarla. Sin este margen, una propuesta pedida a las
 	// 14:59:58 podía empezar a las 15:00 y confirmarla a las 15:00:01 fallaba
 	// por RN-11 (lo encontró el test end-to-end del agente por MCP).
-	proposal, err := s.Generator.Generate(ctx, ProposalInput{Subject: subject, Exam: exam, Availability: av, Now: now.Add(ProposalLeadTime), Materials: materials, Booked: booked})
+	// Lo que ya pasó con las sesiones de este examen (de cualquier fecha): los
+	// temas completados no se vuelven a planificar y los pospuestos van primero.
+	history, err := s.Repo.ListBookedSessions(ctx, studentID, time.Time{})
+	if err != nil {
+		return domain.Plan{}, err
+	}
+	completed, postponed := ExamHistory(history, examID)
+
+	proposal, err := s.Generator.Generate(ctx, ProposalInput{
+		Subject: subject, Exam: exam, Availability: av, Now: now.Add(ProposalLeadTime),
+		Materials: materials, Booked: booked, CompletedTopics: completed, PostponedTopics: postponed,
+	})
 	if err != nil {
 		return domain.Plan{}, fmt.Errorf("generar propuesta: %w", err)
 	}

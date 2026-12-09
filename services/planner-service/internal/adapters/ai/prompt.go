@@ -77,6 +77,7 @@ func userPrompt(in app.ProposalInput) string {
 		b.WriteString("Temas: no se indicaron; usá \"el temario\" como tema.\n")
 	}
 	writeMaterials(&b, in.Materials)
+	writeHistory(&b, in)
 	fmt.Fprintf(&b, "Ventana de estudio: desde el %s (RN-06: %d días de anticipación según la dificultad)\n",
 		windowStart(in).Format("2006-01-02"), domain.AnticipationDays[in.Subject.Difficulty])
 	fmt.Fprintf(&b, "Duración de cada sesión: %d minutos\n", sessionMinutes(in.Availability))
@@ -84,6 +85,10 @@ func userPrompt(in app.ProposalInput) string {
 	units := len(topics)
 	if len(in.Materials) > 0 {
 		units = len(in.Materials)
+	}
+	// Lo ya completado no suma sesiones de estudio (si quedó algo por estudiar).
+	if pending := units - len(in.CompletedTopics); len(in.CompletedTopics) > 0 && pending > 0 {
+		units = pending
 	}
 	fmt.Fprintf(&b, "Cantidad sugerida de sesiones: %d (puede ser menor si no entran)\n",
 		suggestedSessions[in.Subject.Difficulty]+units/2)
@@ -187,6 +192,20 @@ func modalityText(m domain.ExamModality) string {
 // maxContentChars acota lo que se manda de cada material para no pasarse del
 // tamaño del pedido a la IA.
 const maxContentChars = 600
+
+// writeHistory cuenta qué pasó con las sesiones de planes anteriores de este
+// examen: lo completado no se vuelve a planificar y lo pospuesto va primero
+// (SPEC 6.3, RN-18, RN-49).
+func writeHistory(b *strings.Builder, in app.ProposalInput) {
+	if len(in.CompletedTopics) > 0 {
+		fmt.Fprintf(b, "Temas que el estudiante ya completó en un plan anterior (no los vuelvas a planificar como sesión de estudio; sólo pueden entrar en el repaso final): %s\n",
+			strings.Join(in.CompletedTopics, "; "))
+	}
+	if len(in.PostponedTopics) > 0 {
+		fmt.Fprintf(b, "Temas que el estudiante pospuso (tienen que entrar en el plan, en las primeras sesiones): %s\n",
+			strings.Join(in.PostponedTopics, "; "))
+	}
+}
 
 // writeMaterials lista el material real del estudiante con su contenido.
 func writeMaterials(b *strings.Builder, materials []domain.Material) {

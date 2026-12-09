@@ -250,3 +250,68 @@ func TestGenerate_PrimeroUnaSesionPorDia(t *testing.T) {
 		seen[day] = true
 	}
 }
+
+// SPEC 6.3: al replanificar, los temas completados no se vuelven a planificar
+// y los pospuestos van primero.
+func TestGenerate_ReplanificaConElHistorial(t *testing.T) {
+	in := input(domain.DifficultyMedium, 20*24*time.Hour, "Integrales", "Series", "Sucesiones")
+	in.CompletedTopics = []string{"integrales"}
+	in.PostponedTopics = []string{"Sucesiones"}
+
+	p := generate(t, in)
+
+	if p.Drafts[0].Topic != "Sucesiones" {
+		t.Fatalf("la primera sesión es %q; lo pospuesto tiene que ir primero", p.Drafts[0].Topic)
+	}
+	for _, d := range p.Drafts {
+		if d.Topic == "Integrales" {
+			t.Fatalf("Integrales está completado y se volvió a planificar: %+v", d)
+		}
+	}
+	if !strings.Contains(p.Drafts[0].Reasoning, "2 temas por estudiar (otro ya lo completaste)") || !strings.Contains(p.Drafts[0].Reasoning, "Lo que pospusiste va primero") {
+		t.Errorf("la explicación no cuenta el historial: %q", p.Drafts[0].Reasoning)
+	}
+}
+
+// Si ya completó todo, se planifican todos los temas como repaso.
+func TestGenerate_TodoCompletadoQuedaDeRepaso(t *testing.T) {
+	in := input(domain.DifficultyEasy, 10*24*time.Hour, "Integrales", "Series")
+	in.CompletedTopics = []string{"Integrales", "Series"}
+
+	p := generate(t, in)
+
+	topics := map[string]bool{}
+	for _, d := range p.Drafts {
+		topics[d.Topic] = true
+	}
+	if !topics["Integrales"] || !topics["Series"] {
+		t.Fatalf("con todo completado se esperaba repasar todos los temas: %+v", p.Drafts)
+	}
+	if !strings.Contains(p.Drafts[0].Reasoning, "Ya completaste todos los temas") {
+		t.Errorf("la explicación no lo dice: %q", p.Drafts[0].Reasoning)
+	}
+}
+
+// Con material cargado, el historial se aplica sobre el material.
+func TestGenerate_HistorialConMaterial(t *testing.T) {
+	in := input(domain.DifficultyMedium, 30*24*time.Hour)
+	in.Exam.Modality = domain.ModalityMixed
+	in.Materials = []domain.Material{
+		{ID: "m1", Kind: domain.MaterialTheory, Title: "Unidad 1"},
+		{ID: "m2", Kind: domain.MaterialTheory, Title: "Unidad 2"},
+		{ID: "m3", Kind: domain.MaterialPractice, Title: "TP 3"},
+	}
+	in.CompletedTopics = []string{"Unidad 1"}
+	in.PostponedTopics = []string{"TP 3"}
+
+	p := generate(t, in)
+
+	if p.Drafts[0].Topic != "TP 3" {
+		t.Fatalf("la primera sesión es %q; lo pospuesto (TP 3) tiene que ir primero", p.Drafts[0].Topic)
+	}
+	for _, d := range p.Drafts {
+		if d.Topic == "Unidad 1" {
+			t.Fatalf("Unidad 1 está completada y se volvió a planificar: %+v", d)
+		}
+	}
+}
