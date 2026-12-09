@@ -159,3 +159,58 @@ Se revisó el código de cada servicio contra esta decisión.
 **Lo que no cambió de las limitaciones**
 
 - En forum-service, el `service` depende de interfaces de repositorio que cubren MongoDB, MinIO y Solr. Si una regla nueva necesitara otro sistema externo, se agregaría como otra dependencia del `service`, como ya pasó con el almacenamiento público de archivos.
+
+## Actualización (2026-12-08): adaptadores minio y metrics de planner-service
+
+El árbol y el diagrama de planner-service de la sección *Decisión* no muestran dos adaptadores de salida que se sumaron después, con el mismo criterio que los demás (el núcleo sólo conoce el puerto):
+
+| Adaptador | Implementa | Para qué |
+|---|---|---|
+| `adapters/minio` | `app.MaterialFiles` | Guarda, entrega y borra el PDF del material en el bucket `materials` ([ADR-003](ADR-003-persistencia.md#actualización-2026-11-10-pdf-del-material)). |
+| `adapters/metrics` | `app.Metrics` | Cuenta las propuestas por quién las armó y las confirmaciones por resultado, para Prometheus ([ADR-011](ADR-011-observabilidad.md)). |
+
+Así queda el árbol de `adapters/`:
+
+```
+    └── adapters/
+        ├── httpapi/          entrada: API HTTP que usa el frontend a través del gateway
+        ├── mcpserver/        entrada: servidor MCP para el agente de IA (SPEC 10.1)
+        ├── postgres/         salida: implementa PlanRepository con PostgreSQL
+        ├── rules/            salida: implementa PlanGenerator con el motor de reglas
+        ├── ai/               salida: implementa PlanGenerator con el agente de IA, con fallback
+        ├── minio/            salida: implementa MaterialFiles con MinIO
+        ├── metrics/          salida: implementa Metrics con Prometheus
+        └── system/           salida: reloj e identificadores
+```
+
+```mermaid
+flowchart LR
+    subgraph entrada["Adaptadores de entrada"]
+        HTTP[httpapi<br/>frontend vía gateway]
+        MCP[mcpserver<br/>agente de IA por MCP]
+    end
+    subgraph centro["Núcleo"]
+        APP[app<br/>casos de uso + puertos]
+        DOM[domain<br/>modelo y reglas]
+    end
+    subgraph salida["Adaptadores de salida"]
+        PG[postgres<br/>PlanRepository]
+        RULES[rules<br/>PlanGenerator]
+        AI[ai<br/>PlanGenerator con fallback]
+        MINIO[minio<br/>MaterialFiles]
+        METRICS[metrics<br/>Metrics]
+        SYS[system<br/>Clock, IDGenerator]
+    end
+    HTTP --> APP
+    MCP --> APP
+    APP --> DOM
+    PG -. implementa .-> APP
+    RULES -. implementa .-> APP
+    AI -. implementa .-> APP
+    MINIO -. implementa .-> APP
+    METRICS -. implementa .-> APP
+    SYS -. implementa .-> APP
+    AI --> RULES
+```
+
+Los puertos de `app` pasan a ser `PlanRepository`, `PlanGenerator`, `MaterialFiles`, `Metrics`, `Clock` e `IDGenerator`. La regla de dependencias sigue igual: el SDK de MinIO y el cliente de Prometheus aparecen sólo en sus adaptadores.

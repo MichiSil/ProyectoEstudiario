@@ -121,3 +121,13 @@ flowchart LR
 | La capacidad publicada y la consumida viven en el servicio dueño de cada una. | Publicada: registro y consulta de documentos en forum-service ([ADR-014](ADR-014-contrato-documentos.md)). Consumida: el Club de Beneficios en users-service, dueño de la cuenta del usuario ([ADR-015](ADR-015-club-de-beneficios.md)). |
 
 Los "desvíos temporales" de la Entrega 2 se resolvieron: users-service emite el JWT y la capacidad para el Grupo 4 está implementada y desplegada en la nube.
+
+## Actualización (2026-12-08): planner-service ya no expone una capacidad
+
+La tabla de servicios dice que planner-service *"Expone la capacidad publicada para otros grupos: generar un plan de estudio"*, y el diagrama muestra a un *Sistema de otro grupo* llamando a planner-service y a planner-service llamando a una *Capacidad de otro grupo*. Eso ya no es así; se deja como historia de la decisión.
+
+- **La capacidad publicada** (RF-13) **se retiró el 2026-10-29**: la cátedra asignó el registro y la consulta de documentos, que viven en **forum-service**, el dueño de los documentos ([ADR-014](ADR-014-contrato-documentos.md)). El contrato de planner-service quedó en [`docs/contracts/retirados/`](../contracts/retirados/) y nunca se publicó.
+- **La capacidad consumida** es el Club de Beneficios del Grupo 1, y la usa **users-service**, dueño de la cuenta del usuario ([ADR-015](ADR-015-club-de-beneficios.md)), no planner-service.
+- planner-service queda con: materias, material, calendario, disponibilidad, plan con IA, confirmación y sesiones, más el servidor MCP para el agente (SPEC 10.1). Sólo recibe pedidos a través del api-gateway.
+
+El criterio de este ADR no cambia, y se cumple: cada capacidad vive en el servicio dueño de la funcionalidad (ver *Validación final*). Los límites vigentes están en [ARCHITECTURE, sección 2](../ARCHITECTURE.md#2-servicios-y-responsabilidades).

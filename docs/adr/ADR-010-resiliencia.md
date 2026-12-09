@@ -210,3 +210,14 @@ Con Solr apagado, el listado respondió `200` en 4 a 22 ms y la búsqueda por te
 
 Además, un pedido que el gateway ya cortó no se registra como `500 error interno`: responde `499` con un log `WARN`.
 
+## Actualización (2026-12-08): sin grupo consumidor del plan y DLQ de users-service
+
+- **Grupo consumidor (sección 2 y *Consecuencias*).** Donde dice que *"el estudiante y el grupo consumidor siempre reciben un plan válido"*, el grupo consumidor ya no existe: la capacidad de generar un plan para otro sistema (RF-13) se retiró el 2026-10-29 ([ADR-014](ADR-014-contrato-documentos.md)). La degradación al motor de reglas protege sólo al estudiante, desde la app y desde el agente por MCP. La capacidad que hoy usa otro grupo es la de documentos de forum-service, y su comportamiento ante fallas está en el ADR-014.
+- **Colas de reintento y DLQ (tabla de la sección 2).** Faltaban las de users-service, que tiene dos consumidores con el mismo esquema que notification-service. Las DLQ vigentes son:
+
+| DLQ | Servicio | Qué guarda |
+|---|---|---|
+| `notifications.dlq` | notification-service | Mails de moderación que no se pudieron mandar después de los reintentos (RN-34). |
+| `users.benefits.dlq` | users-service | Eventos `summary.approved` que no se pudieron procesar después de los reintentos. Si los puntos ya habían quedado guardados como pendientes, el barrido del Club los acredita igual ([ADR-015](ADR-015-club-de-beneficios.md)). |
+| `users.external-authors.dlq` | users-service | Eventos `document.external-registered` cuya cuenta o mail para el autor de la agencia no se pudo crear. |
+| `forum.search-indexer.dlq` | forum-service | Eventos de indexación inválidos o con los reintentos agotados con Solr andando; la reconciliación los corrige en 15 min ([ADR-006](ADR-006-busqueda.md#actualización-2026-12-07-la-indexación-vuelve-a-ser-por-eventos)). |

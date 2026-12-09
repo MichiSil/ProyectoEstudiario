@@ -273,7 +273,7 @@ Cada criterio indica entre paréntesis las reglas o requisitos que verifica. Los
 | CA-21 | **Dado** varios resúmenes aprobados de distintas materias, **cuando** un estudiante busca filtrando por una materia y ordenando por calificación, **entonces** sólo ve resúmenes de esa materia, del mejor al peor calificado, paginados. *(RF-19, RF-20)* |
 | CA-22 | **Dado** un resumen aprobado que el estudiante ya calificó con 2, **cuando** lo califica con 5, **entonces** el promedio considera sólo el 5 y la cantidad de calificaciones no cambia. *(RN-30, RN-31)* |
 | CA-23 | **Dado** un estudiante, **cuando** intenta calificar su propio resumen, **entonces** el sistema rechaza la calificación. *(RN-29)* |
-| CA-40 | **Dado** un estudiante con un resumen propio, pendiente o aprobado, **cuando** lo elimina, **entonces** deja de verse en el foro y, si estaba aprobado, en 1 minuto como máximo deja de aparecer en la búsqueda, sin generar mail ni descontar los puntos ganados; y si otro estudiante intenta eliminarlo, el sistema lo rechaza. *(RF-31, RN-24, RN-26, RN-35, RN-44)* |
+| CA-43 | **Dado** un estudiante con un resumen propio, pendiente o aprobado, **cuando** lo elimina, **entonces** deja de verse en el foro y, si estaba aprobado, en 1 minuto como máximo deja de aparecer en la búsqueda, sin generar mail ni descontar los puntos ganados; y si otro estudiante intenta eliminarlo, el sistema lo rechaza. *(RF-31, RN-24, RN-26, RN-35, RN-44; se numeraba CA-40, igual que el de editar una materia, y se renumeró el 2026-12-08)* |
 
 ### 9.4 Notificaciones
 
@@ -292,11 +292,13 @@ Además del alcance obligatorio, el grupo encara estos dos desafíos adicionales
 
 El agente de IA puede operar Estudiario a través del **Model Context Protocol (MCP)**, un protocolo estándar para que un agente descubra y ejecute operaciones de un sistema. planner-service expone un servidor MCP con herramientas que llaman a los mismos casos de uso que la API REST, así que se aplican las mismas reglas de negocio.
 
+**Cómo quedó implementado (2026-12-08).** El servidor MCP está en `/api/planner/mcp` (transporte *Streamable HTTP*) y se entra por el api-gateway con el JWT del estudiante, igual que el frontend: sin token, el gateway rechaza la conexión. El agente es `services/planner-service/cmd/agente`: inicia sesión con el mail y la contraseña del estudiante (o usa su token), se conecta por MCP, le pasa las herramientas al mismo modelo de IA que arma los planes y ejecuta las que el modelo elige, hasta responder. Cada respuesta termina recordando que el plan se confirma desde la app. Cómo correrlo: [README, *Agente por MCP*](README.md#agente-por-mcp). Los tests end-to-end de [`tests/e2e/mcp_test.go`](tests/e2e/mcp_test.go) verifican CA-28 (`TestAgenteMCP_ConsultaYPropone`), CA-29 (`TestAgenteMCP_SoloVeAlEstudianteDelToken`) y que sin JWT no se conecta (`TestAgenteMCP_SinTokenRechaza`).
+
 | Herramienta | Qué hace |
 |---|---|
-| `listar_materias` | Devuelve las materias del estudiante, con su dificultad. |
-| `listar_examenes` | Devuelve los próximos exámenes del estudiante, con su fecha y sus temas. |
-| `proponer_plan` | Pide una propuesta de plan para un examen (RF-08). |
+| `listar_materias` | Devuelve las materias del estudiante, con sus profesores y su dificultad. |
+| `listar_examenes` | Devuelve los próximos exámenes programados del estudiante (no los cancelados ni los que ya pasaron), con su fecha en la zona horaria del estudiante, sus temas, su modalidad y si ya tienen plan. |
+| `proponer_plan` | Pide una propuesta de plan para un examen (RF-08). Queda *propuesta*: no reserva ninguna sesión. |
 
 | ID | Regla |
 |---|---|

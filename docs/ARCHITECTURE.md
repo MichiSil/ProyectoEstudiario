@@ -20,7 +20,7 @@ Todo el sistema se levanta localmente con `docker compose up --build` (ver el [R
 | **frontend** | Interfaz web: centraliza toda la interacción del estudiante y del administrador. Sólo habla con el api-gateway. | React + TypeScript (Vite) |
 | **api-gateway** | Punto de entrada único: valida el JWT, enruta cada request al servicio correspondiente, aplica límites de tráfico y propaga el identificador de correlación. Reparte los pedidos al foro entre sus dos instancias y le muestra al administrador el estado de cada servicio. No tiene lógica de negocio. | Go |
 | **users-service** | Registro, inicio de sesión, emisión del JWT y roles (`estudiante` / `admin`). Vincula la cuenta del estudiante con el **Club de Beneficios del Grupo 1** y le acredita puntos cuando se aprueba un resumen suyo ([ADR-015](adr/ADR-015-club-de-beneficios.md)). Crea las cuentas de los autores de documentos de la agencia de viajes. | Go + PostgreSQL |
-| **planner-service** | Materias del estudiante y su dificultad, calendario de exámenes y entregas, disponibilidad horaria, generación del plan de estudio con el agente de IA, **confirmación del plan** (acción principal) y seguimiento de sesiones. Expone un **servidor MCP** (`/api/planner/mcp`) para que un agente consulte las materias y los exámenes del estudiante y proponga planes, sin poder confirmarlos. | Go + PostgreSQL |
+| **planner-service** | Materias del estudiante y su dificultad, calendario de exámenes y entregas, disponibilidad horaria, generación del plan de estudio con el agente de IA, **confirmación del plan** (acción principal) y seguimiento de sesiones. Guarda el material de cada materia, con su PDF opcional. Expone un **servidor MCP** (`/api/planner/mcp`) para que un agente consulte las materias y los exámenes del estudiante y proponga planes, sin poder confirmarlos. | Go + PostgreSQL + MinIO |
 | **forum-service** | Publicación de resúmenes, **moderación** (aprobar / rechazar / eliminar), calificaciones, búsqueda indexada de resúmenes aprobados y caché del listado y del detalle. Guarda el PDF de cada resumen. Publica los eventos de moderación y de calificación, y su **indexador** los consume para mantener al día el índice de Solr. Expone la **capacidad publicada para el Grupo 4: registro y consulta de documentos** ([ADR-014](adr/ADR-014-contrato-documentos.md)). Corre en **dos instancias** detrás del balanceo de carga. | Go + MongoDB + MinIO + Apache Solr + Memcached |
 | **notification-service** | Consume los eventos de moderación y le envía el mail al autor exactamente una vez. Trata los mensajes que no se pueden procesar. | Go + MongoDB |
 
@@ -35,7 +35,8 @@ Cada entidad tiene **un único servicio dueño**, que es el único que la escrib
 | Servicio | Datos que administra | Almacenamiento |
 |---|---|---|
 | users-service | Usuarios, hash de contraseñas, roles, vinculación con el Club, puntos pendientes de acreditar y eventos ya procesados | PostgreSQL (base `users`) |
-| planner-service | Materias, dificultad, exámenes y eventos del calendario, disponibilidad semanal, planes de estudio, sesiones, claves de idempotencia de las confirmaciones | PostgreSQL (base `planner`) |
+| planner-service | Materias, dificultad, exámenes y eventos del calendario, disponibilidad semanal, planes de estudio, sesiones, material de cada materia, claves de idempotencia de las confirmaciones | PostgreSQL (base `planner`) |
+| planner-service (archivos) | PDF del material de cada materia (privado, sólo lo descarga su dueño) | MinIO (bucket `materials`, con un usuario propio que sólo puede usar ese bucket, [ADR-003](adr/ADR-003-persistencia.md#actualización-2026-11-10-pdf-del-material)) |
 | forum-service | Resúmenes y documentos externos con su estado de moderación, calificaciones (con su suma y cantidad, para el promedio), eventos pendientes de publicar (*outbox*), claves de idempotencia de la capacidad `/v1` | MongoDB (base `forum`) |
 | forum-service (archivos) | PDF de cada resumen (privado) y PDF de los documentos de sistemas externos (público, [ADR-014](adr/ADR-014-contrato-documentos.md)) | MinIO (buckets `summaries` y `public-documents`) |
 | forum-service (derivados) | Índice de búsqueda de resúmenes aprobados; caché del listado y del detalle | Apache Solr; Memcached |
@@ -109,15 +110,15 @@ flowchart TB
     estudiario["<b>Estudiario</b><br/>[Sistema]<br/>Plan de estudio armado por IA y<br/>foro de resúmenes moderado"]
 
     ia["<b>Proveedor de IA</b><br/>[Sistema externo]<br/>Modelo de lenguaje que propone el plan"]
-    mail["<b>Servidor de mail</b><br/>[Sistema externo]<br/>Envía los mails de moderación"]
+    mail["<b>Servidor de mail</b><br/>[SMTP]<br/>Hoy es Mailpit, en local y en la nube:<br/>guarda los mails y no los envía a internet"]
     grupoConsumidor["<b>Grupo 4: Agencia de viajes</b><br/>[Sistema externo]<br/>Consume nuestra capacidad:<br/>registro y consulta de documentos"]
     grupoProveedor["<b>Grupo 1: Gimnasio</b><br/>[Sistema externo]<br/>Programa de beneficios"]
 
     estudiante -- "Carga materias, fechas y disponibilidad;<br/>confirma su plan; sube y califica resúmenes<br/>[HTTPS]" --> estudiario
     admin -- "Aprueba, rechaza o elimina resúmenes<br/>[HTTPS]" --> estudiario
     estudiario -- "Pide la propuesta del plan<br/>[HTTPS]" --> ia
-    estudiario -- "Envía mail al autor<br/>[SMTP]" --> mail
-    mail -. "Mail con el resultado" .-> estudiante
+    estudiario -- "Mail al autor (moderación, cuenta nueva)<br/>[SMTP]" --> mail
+    mail -. "Sólo con un proveedor SMTP real" .-> estudiante
     grupoConsumidor -- "Registra y consulta guías de viaje<br/>[HTTPS, API key]" --> estudiario
     estudiario -- "Premia la participación<br/>[HTTPS]" --> grupoProveedor
 
@@ -159,7 +160,7 @@ flowchart TB
     end
 
     ia["<b>Proveedor de IA</b><br/>[Sistema externo]"]
-    mail["<b>Servidor de mail</b><br/>[Sistema externo]"]
+    mail["<b>Servidor de mail</b><br/>[SMTP: Mailpit, no envía a internet]"]
     grupoConsumidor["<b>Grupo 4: Agencia de viajes</b><br/>[Sistema externo]"]
     grupoProveedor["<b>Grupo 1: programa de beneficios</b><br/>[Sistema externo]"]
     agente["<b>Agente de IA</b><br/>[Cliente MCP]<br/>Opera en nombre del estudiante"]
@@ -191,6 +192,8 @@ flowchart TB
     rabbit -- "Consume summary.approved y document.external-registered [AMQP]" --> users
     notification -- "Registra eventos procesados" --> notifDb
     notification -- "Envía mail [SMTP]" --> mail
+    users -- "Contraseña del autor de la agencia [SMTP]" --> mail
+    planner -- "PDF del material [S3 API]" --> files
 
     classDef person fill:#08427b,stroke:#052e56,color:#fff
     classDef container fill:#438dd5,stroke:#2e6295,color:#fff
@@ -211,6 +214,8 @@ flowchart TB
 - La flecha de RabbitMQ hacia forum-service es el **indexador**, un componente interno del foro que consume sus propios eventos (`summary.approved`, `summary.deleted` y `summary.rated`) de la cola `forum.search-indexer` para mantener actualizado el índice de Solr. No es una comunicación con otro servicio.
 - El **agente de IA** entra por el api-gateway con el JWT del estudiante, igual que el frontend, y usa las herramientas MCP de planner-service (`listar_materias`, `listar_examenes`, `proponer_plan`). Sólo ve los datos de ese estudiante y no puede confirmar: la propuesta la confirma el estudiante desde la app.
 - **Solr** y **Memcached** son almacenes derivados: si se pierden, se reconstruyen desde MongoDB.
+- **MinIO** lo usan forum-service (PDF de resúmenes y documentos) y planner-service (PDF del material), cada uno con su usuario y sus buckets: ninguno ve los archivos del otro.
+- El **servidor de mail** es Mailpit, en local y en la nube: recibe los mails por SMTP y los muestra en su página, pero no los envía a internet. Mandarlos de verdad requiere un proveedor SMTP con dominio verificado ([`deploy/azure/README.md`](../deploy/azure/README.md#limitaciones-conocidas)).
 
 ## 6. Despliegue
 
@@ -263,6 +268,7 @@ Lo que sabemos que el sistema no resuelve, o resuelve a medias, y aceptamos para
 | Limitación | Impacto | Por qué se acepta | ADR |
 |---|---|---|---|
 | **PostgreSQL, MongoDB, RabbitMQ y Solr tienen una sola instancia.** | Si se cae PostgreSQL, planner y users responden `503` hasta que vuelva (sin reiniciar nada). Si se cae Solr, sólo la búsqueda por texto: el listado sale de MongoDB y los cambios esperan en la cola del indexador. Si se cae RabbitMQ, los eventos esperan en el *outbox*. | Replicarlos excede el alcance y el presupuesto. Cada caída está acotada y probada. | [010](adr/ADR-010-resiliencia.md) |
+| **api-gateway, users-service, planner-service y notification-service tienen una sola instancia** (sólo forum-service tiene dos). | Reiniciar users-service corta el login y el perfil entre 15 y 65 s (medido en la jornada de fallas); quien ya tiene sesión sigue usando el sistema, porque el gateway valida el JWT solo. Reiniciar el api-gateway corta todo el sistema mientras arranca; planner-service, el plan y el calendario. Si se cae notification-service, los mails esperan en su cola y salen al volver. | Para el volumen esperado alcanza una instancia. Una segunda del gateway y de users-service detrás de Caddy es la primera mejora propuesta. | [010](adr/ADR-010-resiliencia.md), [013](adr/ADR-013-capacidad-y-costos.md), [POSTMORTEM](POSTMORTEM.md) |
 | **Una sola VM en la nube.** | Si la VM se cae, se cae todo el sistema publicado, incluida la capacidad del Grupo 4. | Es lo que permite el crédito de estudiante. | [013](adr/ADR-013-capacidad-y-costos.md) |
 | **Los mails que superan los reintentos quedan en la DLQ.** | Si el servidor de mail está caído más de unos 10 minutos, esos mails no se mandan solos al volver. | Hay que reinyectarlos a mano desde RabbitMQ. Los **puntos del Club**, en cambio, no dependen de la DLQ: un barrido los acredita solo. | [005](adr/ADR-005-comunicacion.md), [015](adr/ADR-015-club-de-beneficios.md) |
 | **El estado de los *circuit breakers* vive en memoria de cada instancia.** | Con varias instancias, cada una abre su propio circuito. | Para el volumen esperado no cambia el resultado. | [010](adr/ADR-010-resiliencia.md) |
@@ -281,8 +287,9 @@ Lo que sabemos que el sistema no resuelve, o resuelve a medias, y aceptamos para
 | Limitación | Impacto | Por qué se acepta | ADR |
 |---|---|---|---|
 | **El balanceo está programado en el api-gateway, con una lista fija de instancias.** | Agregar una tercera instancia implica cambiar la configuración y reiniciar el gateway. No hay escalado automático. | Es simple y hace visible el mecanismo que pide el enunciado. En la nube lo complementa Caddy. | [012](adr/ADR-012-balanceo-de-carga.md) |
-| **El límite medido es la CPU de PostgreSQL.** | Con 200 usuarios simultáneos la latencia de la confirmación se duplica. | El escalado propuesto (más CPU y réplicas de lectura) no hace falta para el volumen esperado. | [013](adr/ADR-013-capacidad-y-costos.md) |
+| **El límite medido es la CPU de la máquina, compartida por todos los componentes.** Dentro de ella, el que más consume es el api-gateway (1,2 a 1,5 CPU), porque todo pasa por él. PostgreSQL es el límite sólo del flujo del plan medido aislado. | Con el sistema completo, de 50 a 100 usuarios simultáneos el throughput casi no crece y la latencia se duplica. La VM de la nube tiene bastante menos CPU que la máquina donde se midió. | Alcanza para la demanda estimada y para la evaluación. Las mejoras propuestas son muestrear las trazas, una VM más grande y separar las bases. | [013](adr/ADR-013-capacidad-y-costos.md#actualización-2026-11-10-sistema-completo) |
 | **Las trazas no cruzan RabbitMQ.** Los eventos no llevan `traceparent` y notification-service no tiene trazas. | Lo que pasa después de publicar un evento (mail, puntos, índice) no se ve en la misma traza de Jaeger. | Se sigue por el `correlationId` de los logs. | [011](adr/ADR-011-observabilidad.md) |
+| **La IA no lee el PDF del material.** | Para armar el plan, el agente de IA recibe el título y el texto escrito del material, no el contenido del PDF adjunto. Si el estudiante sólo sube el PDF, la IA no sabe qué temas tiene. | Mandar el texto del PDF agrandaría mucho el pedido y el tiempo de respuesta. El formulario pide escribir los temas en *¿Qué tiene?*. | [003](adr/ADR-003-persistencia.md#actualización-2026-11-10-pdf-del-material) |
 | **No se busca dentro del PDF, y la materia es texto libre.** | Un resumen sólo se encuentra por título, descripción o materia; "Análisis II" y "Análisis Matemático II" son materias distintas. | La búsqueda por texto lo mitiga en parte. | [006](adr/ADR-006-busqueda.md) |
 
 ### Resuelto después de la defensa
