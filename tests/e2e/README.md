@@ -28,3 +28,5 @@ E2E_BASE_URL=http://localhost:8080 E2E_AI_DOWN=1 go test -count=1 -v ./...
 Sin `E2E_AI_DOWN=1` (por ejemplo, con el sistema levantado normal y la IA de Groq andando), el paso 6 se omite y el resto se corre igual. Sin `E2E_BASE_URL`, todos se omiten: así `go test ./...` no falla en una compu sin el sistema levantado.
 
 Cada test crea su propio estudiante con un mail único, así que se pueden correr varias veces sobre la misma base.
+
+La suite registra e inicia sesión con varios estudiantes desde la misma IP, y el gateway corta en 10 registros o inicios de sesión seguidos (control de tráfico, [ADR-005](../../docs/adr/ADR-005-comunicacion.md)). Si recibe `429 RATE_LIMITED`, el cliente espera lo que dice `Retry-After` y repite el pedido (hasta 5 veces): por eso alguna corrida tarda unos segundos más. Es seguro repetirlo, porque el gateway corta el pedido antes de que llegue al servicio.
