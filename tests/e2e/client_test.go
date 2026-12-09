@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,14 +50,39 @@ func (r response) decode(t *testing.T, v any) {
 	}
 }
 
+// maxRateLimitRetries es cuántas veces se espera y se reintenta un 429 del
+// gateway. La suite registra e inicia sesión con varios estudiantes desde la
+// misma IP y el cupo público es de 10 seguidos (ADR-005, control de tráfico):
+// sin esperar, los últimos tests recibían 429.
+const maxRateLimitRetries = 5
+
+// do hace el pedido. Si el gateway responde 429 RATE_LIMITED, espera lo que
+// dice Retry-After y lo repite: el pedido no llegó al servicio (el gateway lo
+// corta antes), así que repetirlo es seguro aunque sea un POST.
 func (c *client) do(method, path string, body any, headers map[string]string) response {
 	c.t.Helper()
-	var reader io.Reader
+	var raw []byte
 	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
+		var err error
+		if raw, err = json.Marshal(body); err != nil {
 			c.t.Fatal(err)
 		}
+	}
+	for attempt := 0; ; attempt++ {
+		res := c.send(method, path, raw, body != nil, headers)
+		if res.Status != http.StatusTooManyRequests || attempt == maxRateLimitRetries {
+			return res
+		}
+		wait := retryAfter(res.Header)
+		c.t.Logf("%s %s: 429 del control de tráfico, se reintenta en %v", method, path, wait)
+		time.Sleep(wait)
+	}
+}
+
+func (c *client) send(method, path string, raw []byte, hasBody bool, headers map[string]string) response {
+	c.t.Helper()
+	var reader io.Reader
+	if hasBody {
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequest(method, c.base+path, reader)
@@ -65,7 +91,7 @@ func (c *client) do(method, path string, body any, headers map[string]string) re
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Correlation-Id", fmt.Sprintf("e2e-%s-%d", c.t.Name(), time.Now().UnixNano()))
-	if body != nil {
+	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.token != "" {
@@ -79,8 +105,18 @@ func (c *client) do(method, path string, body any, headers map[string]string) re
 		c.t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer res.Body.Close()
-	raw, _ := io.ReadAll(res.Body)
-	return response{Status: res.StatusCode, Body: raw, Header: res.Header}
+	out, _ := io.ReadAll(res.Body)
+	return response{Status: res.StatusCode, Body: out, Header: res.Header}
+}
+
+// retryAfter lee Retry-After en segundos; si no viene, espera 1 s. Nunca más
+// de 10 s, para que un error no deje la suite colgada.
+func retryAfter(h http.Header) time.Duration {
+	secs, err := strconv.Atoi(h.Get("Retry-After"))
+	if err != nil || secs < 1 {
+		secs = 1
+	}
+	return time.Duration(min(secs, 10)) * time.Second
 }
 
 // expect hace el pedido y falla el test si el status no es el esperado.
