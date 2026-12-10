@@ -150,10 +150,10 @@ http://localhost:15672, pestaña **Queues and Streams**. forum-service publica e
 | `*.retry` | nadie | Espera: cada mensaje vence según su backoff y vuelve a su cola |
 | `*.dlq` | nadie | Mensajes con error permanente o reintentos agotados |
 
-- **Qué mirar:** *Ready* (mensajes esperando), *Unacked* (procesándose) y *Consumers* (si es 0, el servicio que la consume está caído).
+- **Qué mirar:** *Ready* (mensajes esperando), *Unacked* (procesándose) y *Consumers* (si es 0, nadie está leyendo la cola: o el servicio que la consume está caído, o la pausó a propósito, como el indexador cuando Solr no responde).
 - **Ver un mensaje:** entrar a la cola, **Get messages**. Trae el evento con su `eventId` y su `correlationId`.
 - **Reintentos de los mails:** 5 s, 15 s, 45 s, 2 min 15 s y 6 min 45 s. Después, a `notifications.dlq`.
-- **Reintentos del índice de búsqueda:** 1 s, 2 s, 4 s, 8 s y 16 s. Después, a `forum.search-indexer.dlq`. Si el que falla es Solr, el indexador deja de consumir hasta que vuelve: los eventos se acumulan en *Ready* de `forum.search-indexer` y *Consumers* sigue en 2.
+- **Reintentos del índice de búsqueda:** 1 s, 2 s, 4 s, 8 s y 16 s. Después, a `forum.search-indexer.dlq`. Si el que falla es Solr, el indexador deja de consumir hasta que vuelve: los eventos se acumulan en *Ready* de `forum.search-indexer` y *Consumers* baja a 0, aunque las dos instancias de forum-service siguen andando. Cuando Solr vuelve, *Consumers* sube otra vez a 2 y *Ready* se vacía en segundos.
 - **Reinyectar desde la DLQ** cuando se arregló la causa: en la cola `.dlq`, **Move messages** a la cola principal. Los consumidores son idempotentes, así que reprocesar no duplica mails ni puntos.
 - **Si RabbitMQ está caído,** los eventos quedan en el *outbox* de cada resumen en MongoDB y se publican cuando vuelve (panel "Eventos pendientes en el outbox" de Grafana).
 
@@ -179,8 +179,8 @@ Hacer cada uno siguiendo el pedido con su `correlationId`. Al terminar, volver t
 
 **2. Se cae Solr.**
 - Provocarlo: `docker compose stop solr`, subir y aprobar un resumen y buscarlo por una palabra del título.
-- Qué ver: la búsqueda por texto responde `503`; el listado sin texto sigue andando desde MongoDB (panel "Listados sin Solr"). En los logs de forum-service, `error transitorio, el evento se reintenta` y después `Solr no responde: el consumo de la cola queda en pausa y los eventos esperan en RabbitMQ`. En RabbitMQ, el evento de la aprobación queda en *Ready* de `forum.search-indexer` (no va a la DLQ). En Grafana, "Indexador en pausa" se pone en rojo.
-- Volver: `docker compose start solr`. Cuando Solr termina de arrancar, el log dice `Solr volvió: se retoma el consumo de la cola` y después `índice actualizado` con el `summaryId` y el `lagMs`. El resumen aparece en la búsqueda unos segundos después, sin esperar la reconciliación.
+- Qué ver: la búsqueda por texto responde `503`; el listado sin texto sigue andando desde MongoDB (panel "Listados sin Solr"). En los logs de forum-service, `error transitorio, el evento se reintenta` y después `Solr no responde: el consumo de la cola queda en pausa y los eventos esperan en RabbitMQ`. En RabbitMQ, el evento de la aprobación queda en *Ready* de `forum.search-indexer` (no va a la DLQ) y *Consumers* está en 0. En Grafana, "Indexador en pausa" se pone en rojo.
+- Volver: `docker compose start solr`. Cuando Solr termina de arrancar, el log dice `Solr volvió: se retoma el consumo de la cola` y después `índice actualizado` con el `summaryId` y el `lagMs`. En RabbitMQ, *Consumers* vuelve a 2 y *Ready* a 0. El resumen aparece en la búsqueda unos segundos después (en la prueba del 10/12, 8 s después de arrancar Solr), sin esperar la reconciliación.
 
 **3. Se cae una instancia del foro.**
 - Provocarlo: `docker compose stop forum-service-2` y pedir el listado varias veces.
