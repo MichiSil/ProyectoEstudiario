@@ -18,7 +18,13 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{v1_url}}/health"
+              "raw": "{{v1_url}}/health",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "health"
+              ]
             }
           },
           "event": [
@@ -44,7 +50,14 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{v1_url}}/v1/documents"
+              "raw": "{{v1_url}}/v1/documents",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "documents"
+              ]
             },
             "description": "Sin el encabezado X-API-Key nadie entra."
           },
@@ -72,7 +85,20 @@
               }
             ],
             "url": {
-              "raw": "{{v1_url}}/v1/documents?size=5"
+              "raw": "{{v1_url}}/v1/documents?size=5",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "documents"
+              ],
+              "query": [
+                {
+                  "key": "size",
+                  "value": "5"
+                }
+              ]
             },
             "description": "Busca en todos los documentos aprobados (los de la agencia y los de nuestros alumnos)."
           },
@@ -103,7 +129,14 @@
               }
             ],
             "url": {
-              "raw": "{{v1_url}}/v1/documents"
+              "raw": "{{v1_url}}/v1/documents",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "documents"
+              ]
             },
             "body": {
               "mode": "formdata",
@@ -183,7 +216,14 @@
               }
             ],
             "url": {
-              "raw": "{{v1_url}}/v1/documents"
+              "raw": "{{v1_url}}/v1/documents",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "documents"
+              ]
             },
             "body": {
               "mode": "formdata",
@@ -251,7 +291,14 @@
               }
             ],
             "url": {
-              "raw": "{{v1_url}}/v1/documents"
+              "raw": "{{v1_url}}/v1/documents",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "documents"
+              ]
             },
             "body": {
               "mode": "formdata",
@@ -313,7 +360,20 @@
               }
             ],
             "url": {
-              "raw": "{{v1_url}}/v1/submissions?status=pendiente"
+              "raw": "{{v1_url}}/v1/submissions?status=pendiente",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "submissions"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "pendiente"
+                }
+              ]
             },
             "description": "Lo que registró esta API key, para seguir la moderación."
           },
@@ -341,7 +401,15 @@
               }
             ],
             "url": {
-              "raw": "{{v1_url}}/v1/documents/{{doc_id}}"
+              "raw": "{{v1_url}}/v1/documents/{{doc_id}}",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "documents",
+                "{{doc_id}}"
+              ]
             },
             "description": "Pendiente o rechazado: sólo lo ve la key que lo registró. Aprobado: cualquier key."
           },
@@ -368,7 +436,16 @@
               }
             ],
             "url": {
-              "raw": "{{v1_url}}/v1/documents/{{doc_id}}/file"
+              "raw": "{{v1_url}}/v1/documents/{{doc_id}}/file",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "documents",
+                "{{doc_id}}",
+                "file"
+              ]
             }
           },
           "event": [
@@ -390,7 +467,17 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{v1_url}}/v1/public/documents/{{doc_id}}/file"
+              "raw": "{{v1_url}}/v1/public/documents/{{doc_id}}/file",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "public",
+                "documents",
+                "{{doc_id}}",
+                "file"
+              ]
             },
             "description": "El publicUrl: lo abre cualquiera, para mostrarlo en el sitio de la agencia."
           },
@@ -423,7 +510,15 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/users/login"
+              "raw": "{{app_url}}/api/users/login",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                "login"
+              ]
             },
             "body": {
               "mode": "raw",
@@ -460,7 +555,17 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/forum/admin/summaries/pending"
+              "raw": "{{app_url}}/api/forum/admin/summaries/pending",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "forum",
+                "admin",
+                "summaries",
+                "pending"
+              ]
             }
           },
           "event": [
@@ -486,7 +591,18 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/forum/admin/summaries/{{doc_id}}/approve"
+              "raw": "{{app_url}}/api/forum/admin/summaries/{{doc_id}}/approve",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "forum",
+                "admin",
+                "summaries",
+                "{{doc_id}}",
+                "approve"
+              ]
             }
           },
           "event": [
@@ -512,7 +628,20 @@
               }
             ],
             "url": {
-              "raw": "{{v1_url}}/v1/submissions?status=aprobado"
+              "raw": "{{v1_url}}/v1/submissions?status=aprobado",
+              "host": [
+                "{{v1_url}}"
+              ],
+              "path": [
+                "v1",
+                "submissions"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "aprobado"
+                }
+              ]
             }
           },
           "event": [
@@ -544,7 +673,15 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/users/register"
+              "raw": "{{app_url}}/api/users/register",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                "register"
+              ]
             },
             "body": {
               "mode": "raw",
@@ -589,7 +726,15 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/users/login"
+              "raw": "{{app_url}}/api/users/login",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                "login"
+              ]
             },
             "body": {
               "mode": "raw",
@@ -620,7 +765,15 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{app_url}}/api/users/me"
+              "raw": "{{app_url}}/api/users/me",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                "me"
+              ]
             },
             "description": "El api-gateway valida el JWT antes de pasar a cualquier servicio."
           },
@@ -647,7 +800,15 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/users/me"
+              "raw": "{{app_url}}/api/users/me",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                "me"
+              ]
             }
           },
           "event": [
@@ -673,7 +834,15 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/forum/summaries"
+              "raw": "{{app_url}}/api/forum/summaries",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "forum",
+                "summaries"
+              ]
             },
             "description": "Mandalo varias veces y mirá el encabezado X-Served-By: alterna entre las dos instancias del foro."
           },
@@ -711,7 +880,15 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/planner/subjects"
+              "raw": "{{app_url}}/api/planner/subjects",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "planner",
+                "subjects"
+              ]
             },
             "body": {
               "mode": "raw",
@@ -751,7 +928,15 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/planner/availability"
+              "raw": "{{app_url}}/api/planner/availability",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "planner",
+                "availability"
+              ]
             },
             "body": {
               "mode": "raw",
@@ -790,7 +975,15 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/planner/exams"
+              "raw": "{{app_url}}/api/planner/exams",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "planner",
+                "exams"
+              ]
             },
             "body": {
               "mode": "raw",
@@ -837,7 +1030,17 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/planner/exams/{{exam_id}}/proposals"
+              "raw": "{{app_url}}/api/planner/exams/{{exam_id}}/proposals",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "planner",
+                "exams",
+                "{{exam_id}}",
+                "proposals"
+              ]
             },
             "description": "Mirá generatedBy: 'ia' o 'reglas'. Si la IA no respondió, warnings trae AI_FALLBACK."
           },
@@ -871,7 +1074,17 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/planner/plans/{{plan_id}}/confirm"
+              "raw": "{{app_url}}/api/planner/plans/{{plan_id}}/confirm",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "planner",
+                "plans",
+                "{{plan_id}}",
+                "confirm"
+              ]
             }
           },
           "event": [
@@ -910,7 +1123,17 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/planner/plans/{{plan_id}}/confirm"
+              "raw": "{{app_url}}/api/planner/plans/{{plan_id}}/confirm",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "planner",
+                "plans",
+                "{{plan_id}}",
+                "confirm"
+              ]
             },
             "description": "Misma Idempotency-Key: devuelve el mismo resultado sin duplicar sesiones."
           },
@@ -938,7 +1161,15 @@
               }
             ],
             "url": {
-              "raw": "{{app_url}}/api/planner/sessions"
+              "raw": "{{app_url}}/api/planner/sessions",
+              "host": [
+                "{{app_url}}"
+              ],
+              "path": [
+                "api",
+                "planner",
+                "sessions"
+              ]
             }
           },
           "event": [
