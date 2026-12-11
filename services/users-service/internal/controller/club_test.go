@@ -39,6 +39,12 @@ func (r *clubRepo) GetClubLink(context.Context, string) (model.ClubLink, error) 
 func (r *clubRepo) ActivateClubLink(context.Context, string, time.Time) (bool, error) {
 	return false, nil
 }
+func (r *clubRepo) FailClubLink(context.Context, string, time.Time) (bool, error) {
+	return false, nil
+}
+func (r *clubRepo) RetryClubLink(context.Context, string, string, time.Time) (model.ClubLink, error) {
+	return *r.link, nil
+}
 func (r *clubRepo) PendingClubLinks(context.Context, int) ([]model.ClubLink, error) { return nil, nil }
 func (r *clubRepo) AddClubCredit(context.Context, model.ClubCredit) (bool, error)   { return true, nil }
 func (r *clubRepo) PendingClubCredits(context.Context, string) ([]model.ClubCredit, error) {

@@ -217,8 +217,10 @@ func (h *Handler) clubStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toClubDTO(st))
 }
 
-// clubLink pide vincular la cuenta del Club. Responde 202: la vinculación
-// termina cuando la persona confirma el mail que le manda el Club.
+// clubLink pide vincular la cuenta del Club. Responde 202 si queda pendiente
+// (termina cuando la persona confirma el mail que le manda el Club), y 200 si
+// ya está vinculada o si el Club la rechazó (estado "fallida": se puede volver
+// a intentar).
 func (h *Handler) clubLink(w http.ResponseWriter, r *http.Request) {
 	id, ok := h.identity(w, r)
 	if !ok {
@@ -229,9 +231,9 @@ func (h *Handler) clubLink(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	code := http.StatusAccepted
-	if st.Status == model.ClubLinkActive {
-		code = http.StatusOK
+	code := http.StatusOK
+	if st.Status == model.ClubLinkPending {
+		code = http.StatusAccepted
 	}
 	writeJSON(w, code, toClubDTO(st))
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/MichiSil/ProyectoEstudiario/services/users-service/internal/club"
@@ -43,6 +44,8 @@ type ClubRepository interface {
 	CreateClubLink(ctx context.Context, l model.ClubLink) (model.ClubLink, error)
 	GetClubLink(ctx context.Context, userID string) (model.ClubLink, error)
 	ActivateClubLink(ctx context.Context, userID string, at time.Time) (bool, error)
+	FailClubLink(ctx context.Context, userID string, at time.Time) (bool, error)
+	RetryClubLink(ctx context.Context, userID, eventID string, at time.Time) (model.ClubLink, error)
 	PendingClubLinks(ctx context.Context, limit int) ([]model.ClubLink, error)
 	AddClubCredit(ctx context.Context, c model.ClubCredit) (bool, error)
 	PendingClubCredits(ctx context.Context, userID string) ([]model.ClubCredit, error)
@@ -89,9 +92,16 @@ func externalIDs(userID string) (externalUserID, eventID string) {
 	return "estudiario-" + userID, "vinculo-" + userID
 }
 
+// retryEventID es el eventId de un nuevo intento después de que el Club
+// rechazó el anterior: el viejo quedó usado en el Club (guarda los rechazos
+// 30 días), así que mandarlo de nuevo devolvería el mismo rechazo.
+func retryEventID(userID string, at time.Time) string {
+	return "vinculo-" + userID + "-" + strconv.FormatInt(at.Unix(), 36)
+}
+
 // ClubStatus es lo que ve el usuario en su perfil.
 type ClubStatus struct {
-	Status        string // "sin_vincular", "pendiente" o "vinculada"
+	Status        string // "sin_vincular", "pendiente", "vinculada" o "fallida"
 	Balance       *int   // nil si no está vinculada o el Club no respondió
 	PendingPoints int    // puntos ganados que todavía no se acreditaron
 	Movements     []club.Movement
@@ -114,15 +124,24 @@ func (c *Club) Link(ctx context.Context, userID string) (ClubStatus, error) {
 	if err != nil {
 		return ClubStatus{}, err
 	}
-	st := ClubStatus{Status: link.Status}
 	if link.Status == model.ClubLinkActive {
 		return c.Status(ctx, userID)
 	}
-	receipt, err := c.Provider.Register(ctx, club.Registration{Name: u.Name, Email: u.Email, ExternalUserID: extID, EventID: eventID})
+	if link.Status == model.ClubLinkFailed {
+		// El intento anterior lo rechazó el Club: se vuelve a pedir con un
+		// eventId nuevo, que es también una Idempotency-Key nueva.
+		if link, err = c.Repo.RetryClubLink(ctx, u.ID, retryEventID(u.ID, c.now()), c.now()); err != nil {
+			return ClubStatus{}, err
+		}
+	}
+	st := ClubStatus{Status: link.Status}
+	receipt, err := c.Provider.Register(ctx, club.Registration{Name: u.Name, Email: u.Email, ExternalUserID: link.ExternalUserID, EventID: link.EventID})
 	switch {
 	case errors.Is(err, club.ErrUnavailable):
 		st.Warning = WarningClubUnavailable
 		return c.withPending(ctx, userID, st)
+	case errors.Is(err, club.ErrRejected):
+		return c.withPending(ctx, userID, ClubStatus{Status: c.fail(ctx, link, err)})
 	case err != nil:
 		return ClubStatus{}, err
 	}
@@ -146,15 +165,19 @@ func (c *Club) Status(ctx context.Context, userID string) (ClubStatus, error) {
 	if err != nil {
 		return ClubStatus{}, err
 	}
+	if link.Status == model.ClubLinkFailed {
+		// No se consulta al Club: el usuario tiene que volver a vincular.
+		return c.withPending(ctx, userID, ClubStatus{Status: link.Status})
+	}
 	if link.Status == model.ClubLinkPending {
 		refreshCtx, cancel := context.WithTimeout(ctx, c.statusBudget())
-		done, err := c.refresh(refreshCtx, link)
+		status, err := c.refresh(refreshCtx, link)
 		cancel()
 		if err != nil {
 			return c.withPending(ctx, userID, ClubStatus{Status: link.Status, Warning: WarningClubUnavailable})
 		}
-		if !done {
-			return c.withPending(ctx, userID, ClubStatus{Status: link.Status})
+		if status != model.ClubLinkActive {
+			return c.withPending(ctx, userID, ClubStatus{Status: status})
 		}
 	}
 	st := ClubStatus{Status: model.ClubLinkActive}
@@ -196,27 +219,45 @@ func (c *Club) withPending(ctx context.Context, userID string, st ClubStatus) (C
 	return st, nil
 }
 
-// refresh consulta al Club si la vinculación pendiente ya se completó. Si el
-// Club nunca recibió el pedido (404, por ejemplo porque estaba caído al
-// vincular), lo vuelve a mandar con el mismo eventId.
-func (c *Club) refresh(ctx context.Context, link model.ClubLink) (bool, error) {
+// refresh consulta al Club si la vinculación pendiente ya se completó y
+// devuelve cómo quedó: pendiente, vinculada o fallida. Si el Club nunca
+// recibió el pedido (404, por ejemplo porque estaba caído al vincular), lo
+// vuelve a mandar con el mismo eventId. Si el Club lo rechaza (por ejemplo,
+// 409 IDEMPOTENCY_CONFLICT), la marca fallida: reintentar con la misma clave
+// devolvería siempre el mismo rechazo.
+func (c *Club) refresh(ctx context.Context, link model.ClubLink) (string, error) {
 	receipt, err := c.Provider.Registration(ctx, link.EventID)
 	if errors.Is(err, club.ErrNotLinked) {
 		u, uerr := c.Repo.GetByID(ctx, link.UserID)
 		if uerr != nil {
-			return false, uerr
+			return link.Status, uerr
 		}
 		receipt, err = c.Provider.Register(ctx, club.Registration{
 			Name: u.Name, Email: u.Email, ExternalUserID: link.ExternalUserID, EventID: link.EventID,
 		})
 	}
+	if errors.Is(err, club.ErrRejected) {
+		return c.fail(ctx, link, err), nil
+	}
 	if err != nil {
-		return false, err
+		return link.Status, err
 	}
 	if !receipt.Completed {
-		return false, nil
+		return model.ClubLinkPending, nil
 	}
-	return true, c.activate(ctx, link.UserID)
+	return model.ClubLinkActive, c.activate(ctx, link.UserID)
+}
+
+// fail marca la vinculación como fallida y devuelve el estado que quedó. Si no
+// se pudo guardar, sigue pendiente y el próximo intento la vuelve a evaluar.
+func (c *Club) fail(ctx context.Context, link model.ClubLink, cause error) string {
+	c.Logger.ErrorContext(ctx, "el Club rechazó la vinculación: queda fallida hasta que el usuario vuelva a vincular",
+		"userId", link.UserID, "eventId", link.EventID, "error", cause.Error())
+	if _, err := c.Repo.FailClubLink(ctx, link.UserID, c.now()); err != nil {
+		c.Logger.WarnContext(ctx, "no se pudo marcar la vinculación como fallida", "userId", link.UserID, "error", err.Error())
+		return model.ClubLinkPending
+	}
+	return model.ClubLinkFailed
 }
 
 // activate marca la vinculación como completa y acredita los puntos que el

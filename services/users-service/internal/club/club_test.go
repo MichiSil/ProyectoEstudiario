@@ -24,6 +24,8 @@ func newTestClient(t *testing.T, h http.HandlerFunc) (*Client, *httptest.Server)
 	c.attemptTimeout = 300 * time.Millisecond
 	c.callBudget = 2 * time.Second
 	c.retryWait = 10 * time.Millisecond
+	c.registerAttemptTimeout = 300 * time.Millisecond
+	c.registerBudget = 2 * time.Second
 	return c, srv
 }
 
@@ -241,5 +243,39 @@ func TestLosTimeoutsAbrenElCircuito(t *testing.T) {
 	}
 	if c.BreakerState() != "open" {
 		t.Fatalf("estado = %s: los timeouts no contaron como falla", c.BreakerState())
+	}
+}
+
+// El 2026-12-11 el Club tardó más de 4 s en el alta, el reintento con la misma
+// clave llegó mientras la procesaba y respondió 409 IDEMPOTENCY_CONFLICT. El
+// alta tiene un intento más largo que el resto: con un Club lento, la primera
+// respuesta llega y no se manda un segundo pedido con la misma clave.
+func TestAltaLentaNoSeReintentaConLaMismaClave(t *testing.T) {
+	var calls atomic.Int32
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		time.Sleep(500 * time.Millisecond) // más que el intento normal (300 ms)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"registrationId":"38ef723a-0a63-44a8-a828-9d7c491c61fb","eventId":"vinculo-u1","externalUserId":"estudiario-u1","status":"accepted"}`)
+	})
+	c.registerAttemptTimeout = 1500 * time.Millisecond
+	if _, err := c.Register(context.Background(), Registration{Name: "Ana", Email: "ana@x.com", ExternalUserID: "estudiario-u1", EventID: "vinculo-u1"}); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("hizo %d pedidos de alta, quería 1", calls.Load())
+	}
+}
+
+// Un 409 IDEMPOTENCY_CONFLICT es un rechazo: no se reintenta.
+func TestConflictoDeIdempotenciaEsRechazoSinReintento(t *testing.T) {
+	var calls atomic.Int32
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		problem(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT")
+	})
+	_, err := c.Register(context.Background(), Registration{Name: "Ana", Email: "ana@x.com", ExternalUserID: "estudiario-u1", EventID: "vinculo-u1"})
+	if !errors.Is(err, ErrRejected) || calls.Load() != 1 {
+		t.Fatalf("err = %v, llamadas = %d", err, calls.Load())
 	}
 }

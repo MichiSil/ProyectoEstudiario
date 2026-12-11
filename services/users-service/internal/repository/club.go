@@ -54,6 +54,34 @@ func (p *Postgres) ActivateClubLink(ctx context.Context, userID string, at time.
 	return changed, err
 }
 
+// FailClubLink marca como fallida una vinculación pendiente que el Club rechazó.
+// Así el barrido deja de mandarla. Devuelve true si la cambió.
+func (p *Postgres) FailClubLink(ctx context.Context, userID string, at time.Time) (changed bool, err error) {
+	err = p.run(ctx, func(ctx context.Context) error {
+		tag, err := p.pool.Exec(ctx,
+			`UPDATE club_links SET status = 'fallida', updated_at = $2 WHERE user_id = $1 AND status = 'pendiente'`, userID, at)
+		changed = tag.RowsAffected() == 1
+		return err
+	})
+	return changed, err
+}
+
+// RetryClubLink vuelve a poner pendiente una vinculación fallida, con un
+// eventId nuevo (el anterior el Club ya lo rechazó), y devuelve la que quedó
+// guardada. Si no estaba fallida, la deja como estaba.
+func (p *Postgres) RetryClubLink(ctx context.Context, userID, eventID string, at time.Time) (model.ClubLink, error) {
+	err := p.run(ctx, func(ctx context.Context) error {
+		_, err := p.pool.Exec(ctx,
+			`UPDATE club_links SET status = 'pendiente', event_id = $2, updated_at = $3 WHERE user_id = $1 AND status = 'fallida'`,
+			userID, eventID, at)
+		return err
+	})
+	if err != nil {
+		return model.ClubLink{}, err
+	}
+	return p.GetClubLink(ctx, userID)
+}
+
 // PendingClubLinks devuelve las vinculaciones que esperan la confirmación del Club.
 func (p *Postgres) PendingClubLinks(ctx context.Context, limit int) ([]model.ClubLink, error) {
 	var out []model.ClubLink

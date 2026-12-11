@@ -126,3 +126,43 @@ func TestEventosProcesadosYOrigenDeLaCuenta(t *testing.T) {
 		t.Fatalf("status = %q, userId = %q, err = %v", status, userID, err)
 	}
 }
+
+// 2026-12-11: una vinculación que el Club rechaza queda 'fallida' (la acepta
+// la restricción de la base), el barrido deja de verla y volver a vincular la
+// pone pendiente con un eventId nuevo.
+func TestVinculacionFallidaYNuevoIntento(t *testing.T) {
+	repo, ctx := newRepo(t), context.Background()
+	u := newUser()
+	if err := repo.Create(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := repo.CreateClubLink(ctx, model.ClubLink{UserID: u.ID, ExternalUserID: "estudiario-" + u.ID, EventID: "vinculo-" + u.ID, Status: model.ClubLinkPending, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{true, false} {
+		if changed, err := repo.FailClubLink(ctx, u.ID, now); err != nil || changed != want {
+			t.Fatalf("marcar fallida %d: changed = %v, err = %v", i, changed, err)
+		}
+	}
+	if pending, _ := repo.PendingClubLinks(ctx, 1000); containsLink(pending, u.ID) {
+		t.Fatal("el barrido ve una vinculación fallida")
+	}
+	link, err := repo.RetryClubLink(ctx, u.ID, "vinculo-"+u.ID+"-2", now)
+	if err != nil || link.Status != model.ClubLinkPending || link.EventID != "vinculo-"+u.ID+"-2" {
+		t.Fatalf("nuevo intento = %+v, err = %v", link, err)
+	}
+	// Sobre una vinculación que no está fallida, no cambia nada.
+	if again, _ := repo.RetryClubLink(ctx, u.ID, "otro", now); again.EventID != link.EventID {
+		t.Fatal("se reemplazó el eventId de una vinculación pendiente")
+	}
+}
+
+func containsLink(links []model.ClubLink, userID string) bool {
+	for _, l := range links {
+		if l.UserID == userID {
+			return true
+		}
+	}
+	return false
+}
