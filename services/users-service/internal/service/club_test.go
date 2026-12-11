@@ -74,6 +74,32 @@ func (r *memClubRepo) ActivateClubLink(_ context.Context, userID string, at time
 	return true, nil
 }
 
+func (r *memClubRepo) FailClubLink(_ context.Context, userID string, at time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l, ok := r.links[userID]
+	if !ok || l.Status != model.ClubLinkPending {
+		return false, nil
+	}
+	l.Status, l.UpdatedAt = model.ClubLinkFailed, at
+	r.links[userID] = l
+	return true, nil
+}
+
+func (r *memClubRepo) RetryClubLink(_ context.Context, userID, eventID string, at time.Time) (model.ClubLink, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l, ok := r.links[userID]
+	if !ok {
+		return model.ClubLink{}, model.ErrNotFound
+	}
+	if l.Status == model.ClubLinkFailed {
+		l.Status, l.EventID, l.UpdatedAt = model.ClubLinkPending, eventID, at
+		r.links[userID] = l
+	}
+	return l, nil
+}
+
 func (r *memClubRepo) PendingClubLinks(_ context.Context, _ int) ([]model.ClubLink, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -145,10 +171,14 @@ type fakeClub struct {
 	completed  map[string]bool
 	credited   map[string]int // eventId → puntos
 	calls      int
+	// rejected son los eventId cuya alta el Club rechaza siempre (como el
+	// 409 IDEMPOTENCY_CONFLICT del 2026-12-11).
+	rejected  map[string]bool
+	registers []string // eventId de cada alta recibida, en orden
 }
 
 func newFakeClub() *fakeClub {
-	return &fakeClub{registered: map[string]bool{}, completed: map[string]bool{}, credited: map[string]int{}}
+	return &fakeClub{registered: map[string]bool{}, completed: map[string]bool{}, credited: map[string]int{}, rejected: map[string]bool{}}
 }
 
 func (f *fakeClub) fail() error {
@@ -164,6 +194,10 @@ func (f *fakeClub) Register(_ context.Context, r club.Registration) (club.Receip
 	defer f.mu.Unlock()
 	if err := f.fail(); err != nil {
 		return club.Receipt{}, err
+	}
+	f.registers = append(f.registers, r.EventID)
+	if f.rejected[r.EventID] {
+		return club.Receipt{}, &club.Error{Kind: club.Rejected, Status: 409, Code: "IDEMPOTENCY_CONFLICT"}
 	}
 	f.registered[r.EventID] = true
 	if f.autoLink {
@@ -391,5 +425,76 @@ func TestClubLentoRespondeATiempoConAviso(t *testing.T) {
 	}
 	if time.Since(started) > 300*time.Millisecond {
 		t.Errorf("tardó %v: no respetó el tope", time.Since(started))
+	}
+}
+
+// 2026-12-11: el Club respondía 409 IDEMPOTENCY_CONFLICT a la vinculación y
+// el barrido la volvía a mandar cada minuto, para siempre. Un rechazo deja la
+// vinculación fallida: el barrido y el perfil dejan de llamar al Club.
+func TestVinculacionRechazadaQuedaFallidaYNoSeReintenta(t *testing.T) {
+	repo, provider := newMemClubRepo(ana), newFakeClub()
+	provider.rejected["vinculo-"+ana.ID] = true
+	c, ctx := newClub(repo, provider), context.Background()
+
+	st, err := c.Link(ctx, ana.ID)
+	if err != nil || st.Status != model.ClubLinkFailed {
+		t.Fatalf("vincular: estado = %q, err = %v", st.Status, err)
+	}
+	callsAfterLink := provider.calls
+	c.Sweep(ctx)
+	c.Sweep(ctx)
+	st, err = c.Status(ctx, ana.ID)
+	if err != nil || st.Status != model.ClubLinkFailed {
+		t.Fatalf("estado = %q, err = %v", st.Status, err)
+	}
+	if provider.calls != callsAfterLink {
+		t.Fatalf("después del rechazo hubo %d llamadas al Club, quería 0", provider.calls-callsAfterLink)
+	}
+}
+
+// Una vinculación pendiente que el barrido manda de nuevo y el Club rechaza
+// también queda fallida (es el caso real: el alta quedó trabada en el Club).
+func TestBarridoConRechazoDejaLaVinculacionFallida(t *testing.T) {
+	repo, provider := newMemClubRepo(ana), newFakeClub()
+	provider.down = true
+	c, ctx := newClub(repo, provider), context.Background()
+	if st, _ := c.Link(ctx, ana.ID); st.Status != model.ClubLinkPending {
+		t.Fatalf("estado = %q", st.Status)
+	}
+	provider.down = false
+	provider.rejected["vinculo-"+ana.ID] = true
+	c.Sweep(ctx)
+	if l, _ := repo.GetClubLink(ctx, ana.ID); l.Status != model.ClubLinkFailed {
+		t.Fatalf("estado = %q, quería fallida", l.Status)
+	}
+	n := len(provider.registers)
+	c.Sweep(ctx)
+	if len(provider.registers) != n {
+		t.Fatal("el barrido volvió a mandar una vinculación fallida")
+	}
+}
+
+// Volver a vincular después de un rechazo manda un eventId nuevo (la clave
+// vieja el Club ya la rechazó) y los puntos guardados se acreditan al final.
+func TestVolverAVincularUsaUnaClaveNueva(t *testing.T) {
+	repo, provider := newMemClubRepo(ana), newFakeClub()
+	provider.rejected["vinculo-"+ana.ID] = true
+	c, ctx := newClub(repo, provider), context.Background()
+	if err := c.AwardApprovedSummary(ctx, ApprovedSummary{SummaryID: "s1", AuthorID: ana.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := c.Link(ctx, ana.ID); st.Status != model.ClubLinkFailed {
+		t.Fatalf("estado = %q", st.Status)
+	}
+	provider.autoLink = true
+	st, err := c.Link(ctx, ana.ID)
+	if err != nil || st.Status != model.ClubLinkActive {
+		t.Fatalf("segundo intento: estado = %q, err = %v", st.Status, err)
+	}
+	if got := provider.registers; len(got) != 2 || got[1] == got[0] {
+		t.Fatalf("altas = %v: el segundo intento tenía que usar otro eventId", got)
+	}
+	if provider.total() != PointsPerApprovedSummary {
+		t.Fatalf("acreditados = %d, quería %d", provider.total(), PointsPerApprovedSummary)
 	}
 }

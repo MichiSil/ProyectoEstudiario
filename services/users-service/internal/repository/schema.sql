@@ -28,6 +28,11 @@ CREATE TABLE IF NOT EXISTS club_links (
     updated_at       TIMESTAMPTZ NOT NULL
 );
 
+-- 'fallida' (2026-12-11): el Club rechazó el alta y no se reintenta solo. Se
+-- rehace la restricción para que las bases creadas antes también la acepten.
+ALTER TABLE club_links DROP CONSTRAINT IF EXISTS club_links_status_check;
+ALTER TABLE club_links ADD CONSTRAINT club_links_status_check CHECK (status IN ('pendiente', 'vinculada', 'fallida'));
+
 -- Puntos a acreditar en el Club. RN-42: event_id es único, así un resumen
 -- aprobado suma una sola vez aunque el evento llegue repetido. Quedan
 -- 'pendiente' mientras el usuario no esté vinculado o el Club no responda

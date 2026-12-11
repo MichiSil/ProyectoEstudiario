@@ -72,7 +72,7 @@ sequenceDiagram
 
 | Parámetro | ADR-009 | Ahora | Por qué |
 |---|---|---|---|
-| Timeout por intento | 2 s | **4 s** | El Club tarda ~2 s con el despliegue frío; 2 s cortaría pedidos sanos. Queda por debajo de los 5 s de su gateway. |
+| Timeout por intento | 2 s | **4 s**; el alta (`external-register`) tiene **un solo intento de 8 s** | El Club tarda ~2 s con el despliegue frío; 2 s cortaría pedidos sanos. Queda por debajo de los 5 s de su gateway. El alta tiene un intento más largo desde el 2026-12-11 (ver *Actualización*): 8 s queda debajo de los 10 s que el api-gateway espera a `/api/users/me/club`. |
 | Presupuesto de la llamada | 3 s | **6 s**, reintento incluido | Las acreditaciones no lo usan desde un pedido del usuario: van por la cola. |
 | Tope del perfil (`GET /me/club`) | — | **7 s**, con el saldo y los movimientos pedidos en paralelo | Si el Club tarda más, el perfil responde con `CLUB_UNAVAILABLE` en lugar de un error. El api-gateway le da **10 s** a `/api/users/me/club` (al resto de `/api/users`, 3 s). *Corregido el 2026-11-10: con los 3 s del gateway y las dos llamadas en serie, un Club lento terminaba en `504`.* |
 | Reintentos | 1 | **1**, a los 200 ms ± 20 % (o `Retry-After`) | Sólo ante error de red, timeout, `429`, `502`, `503`, `504` o `409 IDEMPOTENCY_IN_PROGRESS`, siempre con la misma `Idempotency-Key`. Nunca ante `500` ni `4xx`. |
@@ -87,7 +87,7 @@ sequenceDiagram
 | Timeout, red, `429`, `5xx`, respuesta que no cumple el contrato, circuito abierto | **Indisponible.** En la cola: reintento y después DLQ (los puntos siguen pendientes). En el perfil: `200` con `warning: CLUB_UNAVAILABLE`. |
 | `404 ACCOUNT_NOT_FOUND` | La cuenta no está vinculada: los puntos quedan pendientes. |
 | `401` / `403` | Mal configurado (API key). Log `ERROR`; los puntos quedan pendientes hasta que se corrija. No se reintenta desde la cola. |
-| `400` / `409 IDEMPOTENCY_CONFLICT` | Rechazado: no se arregla reintentando. La acreditación queda `rechazado` con el motivo, y en el perfil al vincular se responde `422 CLUB_REJECTED`. |
+| `400` / `409 IDEMPOTENCY_CONFLICT` | Rechazado: no se arregla reintentando. La acreditación queda `rechazado` con el motivo. La vinculación queda **`fallida`**: el barrido y el perfil dejan de llamar al Club por ella, y el usuario ve *"El club no aceptó la vinculación"* con un botón para volver a intentar, que la manda con un `eventId` nuevo (`vinculo-{id}-{marca}`), porque el Club guarda la clave rechazada 30 días. Los puntos ganados siguen pendientes. |
 
 ### Qué ve el usuario
 
@@ -128,6 +128,16 @@ Para desarrollar sin internet y para la jornada de fallas hay un mock con Prism 
 - La vinculación depende de que la persona confirme el mail del Club, y eso no lo controlamos. Mientras tanto, los puntos quedan pendientes.
 - Eliminar un resumen aprobado no descuenta puntos (RN-44). Además, el contrato no ofrece débitos.
 - El barrido corre en cada instancia de users-service. Hoy hay una; con más, se repetirían llamadas, que el Club deduplica.
+
+## Actualización (2026-12-11): vinculación trabada por `409 IDEMPOTENCY_CONFLICT`
+
+En la nube, el primer `POST /v2/external-register` de un usuario no respondió en 4 s (despliegue frío del Club). El reintento, con la misma `Idempotency-Key` y el mismo cuerpo, recibió `409 IDEMPOTENCY_CONFLICT`, aunque el contrato dice que con el mismo cuerpo el Club tiene que devolver la respuesta original; se le reportó al Grupo 1. Como la vinculación seguía `pendiente`, el barrido de cada minuto y cada visita al perfil volvían a pedirla: `404` en la consulta y `409` en el alta, sin fin, con un error en el log cada vez.
+
+Cambios:
+
+1. Un rechazo del Club al vincular deja la vinculación `fallida` y no se reintenta sola (la tabla `club_links` acepta ese estado; la migración rehace la restricción para las bases existentes).
+2. El usuario puede volver a vincular: se manda con un `eventId` nuevo, que es también una `Idempotency-Key` nueva.
+3. El alta tiene un solo intento de 8 s en vez de dos de 4 s, para no mandar un segundo pedido con la misma clave mientras el Club todavía procesa el primero.
 
 ## Validación (2026-11-09, contra el Club real)
 

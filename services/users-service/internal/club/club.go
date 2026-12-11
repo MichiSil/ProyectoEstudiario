@@ -37,11 +37,19 @@ import (
 // unos 2 s cuando su despliegue está frío y su gateway corta a los 5 s, por
 // eso el intento tiene 4 s y no los 2 s del diseño preliminar.
 const (
-	AttemptTimeout  = 4 * time.Second
-	CallBudget      = 6 * time.Second
-	retryWait       = 200 * time.Millisecond
-	breakerFailures = 3
-	breakerOpenFor  = 30 * time.Second
+	AttemptTimeout = 4 * time.Second
+	CallBudget     = 6 * time.Second
+	// El alta (POST /v2/external-register) tiene un solo intento largo. El
+	// 2026-12-11 el Club tardó más de 4 s en el primer intento, lo seguía
+	// procesando cuando llegó el reintento y a ese reintento (misma clave y
+	// mismo cuerpo) le respondió 409 IDEMPOTENCY_CONFLICT, que guarda 30 días.
+	// 8 s cubre el arranque en frío del Club y queda debajo de los 10 s que el
+	// api-gateway espera a /api/users/me/club.
+	RegisterAttemptTimeout = 8 * time.Second
+	RegisterBudget         = 9 * time.Second
+	retryWait              = 200 * time.Millisecond
+	breakerFailures        = 3
+	breakerOpenFor         = 30 * time.Second
 )
 
 // Kind clasifica los errores del Club para que el servicio decida qué hacer.
@@ -156,6 +164,8 @@ type Client struct {
 	logger  *slog.Logger
 	// Tiempos; New pone los del ADR-009 y los tests los acortan.
 	attemptTimeout, callBudget, retryWait time.Duration
+	// Tiempos del alta, que tiene un intento más largo (RegisterAttemptTimeout).
+	registerAttemptTimeout, registerBudget time.Duration
 	// CorrelationID devuelve el correlationId del pedido en curso, para
 	// mandarlo al Club en X-Correlation-Id.
 	CorrelationID func(context.Context) string
@@ -176,6 +186,9 @@ func New(baseURL, apiKey string, logger *slog.Logger) *Client {
 		attemptTimeout: AttemptTimeout,
 		callBudget:     CallBudget,
 		retryWait:      retryWait,
+
+		registerAttemptTimeout: RegisterAttemptTimeout,
+		registerBudget:         RegisterBudget,
 	}
 	c.breaker = gobreaker.NewCircuitBreaker[response](gobreaker.Settings{
 		Name:        "club-beneficios",
@@ -209,7 +222,8 @@ func (c *Client) BreakerState() string { return c.breaker.State().String() }
 func (c *Client) Register(ctx context.Context, r Registration) (Receipt, error) {
 	body := registrationBody{Name: r.Name, Email: r.Email, ExternalUserID: r.ExternalUserID, EventID: r.EventID}
 	var out receiptBody
-	if err := c.call(ctx, http.MethodPost, "/v2/external-register", r.EventID, body, http.StatusAccepted, &out); err != nil {
+	lim := limits{attempt: c.registerAttemptTimeout, budget: c.registerBudget}
+	if err := c.callWith(ctx, lim, http.MethodPost, "/v2/external-register", r.EventID, body, http.StatusAccepted, &out); err != nil {
 		return Receipt{}, err
 	}
 	return out.toReceipt()
@@ -279,16 +293,24 @@ type response struct {
 	header http.Header
 }
 
-// call hace la llamada y la cuenta en users_club_requests_total por resultado.
+// limits son el tiempo de cada intento y el presupuesto de toda la llamada.
+type limits struct{ attempt, budget time.Duration }
+
+// call hace la llamada con los tiempos de siempre.
 func (c *Client) call(ctx context.Context, method, path, idemKey string, in any, want int, out any) error {
-	err := c.callClub(ctx, method, path, idemKey, in, want, out)
+	return c.callWith(ctx, limits{attempt: c.attemptTimeout, budget: c.callBudget}, method, path, idemKey, in, want, out)
+}
+
+// callWith hace la llamada y la cuenta en users_club_requests_total por resultado.
+func (c *Client) callWith(ctx context.Context, lim limits, method, path, idemKey string, in any, want int, out any) error {
+	err := c.callClub(ctx, lim, method, path, idemKey, in, want, out)
 	requests.WithLabelValues(resultOf(err)).Inc()
 	return err
 }
 
 // callClub hace la llamada con el presupuesto, el reintento y el circuit
 // breaker, y decodifica la respuesta esperada en out.
-func (c *Client) callClub(ctx context.Context, method, path, idemKey string, in any, want int, out any) error {
+func (c *Client) callClub(ctx context.Context, lim limits, method, path, idemKey string, in any, want int, out any) error {
 	if c.apiKey == "" {
 		return &Error{Kind: Misconfigured, Err: errors.New("falta CLUB_API_KEY")}
 	}
@@ -299,7 +321,7 @@ func (c *Client) callClub(ctx context.Context, method, path, idemKey string, in 
 			return err
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.callBudget)
+	ctx, cancel := context.WithTimeout(ctx, lim.budget)
 	defer cancel()
 
 	started := time.Now()
@@ -307,7 +329,7 @@ func (c *Client) callClub(ctx context.Context, method, path, idemKey string, in 
 	var err error
 	for attempt := 1; attempt <= 2; attempt++ {
 		resp, err = c.breaker.Execute(func() (response, error) {
-			r, err := c.do(ctx, method, path, idemKey, payload)
+			r, err := c.do(ctx, lim.attempt, method, path, idemKey, payload)
 			if err != nil {
 				return r, err
 			}
@@ -320,7 +342,7 @@ func (c *Client) callClub(ctx context.Context, method, path, idemKey string, in 
 		if ra := retryAfter(resp.header); ra > 0 {
 			wait = ra
 		}
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait+c.attemptTimeout/4 {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait+lim.attempt/4 {
 			break // no entra otro intento en el presupuesto
 		}
 		c.logger.WarnContext(ctx, "se reintenta la llamada al Club", "method", method, "path", logPath(path), "error", err.Error())
@@ -350,8 +372,8 @@ func (c *Client) callClub(ctx context.Context, method, path, idemKey string, in 
 	return nil
 }
 
-func (c *Client) do(ctx context.Context, method, path, idemKey string, payload []byte) (response, error) {
-	attemptCtx, cancel := context.WithTimeout(ctx, c.attemptTimeout)
+func (c *Client) do(ctx context.Context, attempt time.Duration, method, path, idemKey string, payload []byte) (response, error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, attempt)
 	defer cancel()
 	var body io.Reader
 	if payload != nil {

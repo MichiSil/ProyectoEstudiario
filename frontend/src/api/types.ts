@@ -151,7 +151,8 @@ export interface User {
 }
 
 /** Club de Beneficios del Grupo 1 (RF-29, ADR-015): GET y POST /api/users/me/club. */
-export type ClubLinkStatus = 'sin_vincular' | 'pendiente' | 'vinculada'
+/** fallida: el Club rechazó la vinculación; se puede volver a intentar. */
+export type ClubLinkStatus = 'sin_vincular' | 'pendiente' | 'vinculada' | 'fallida'
 
 export interface ClubMovement {
   id: string

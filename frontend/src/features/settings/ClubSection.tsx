@@ -62,6 +62,7 @@ export function ClubSection() {
             <h3 className="font-medium text-ink">Club de Beneficios Metalfitness</h3>
             {club?.status === 'vinculada' && <Badge tone="success">Vinculada</Badge>}
             {club?.status === 'pendiente' && <Badge tone="warning">Pendiente</Badge>}
+            {club?.status === 'fallida' && <Badge tone="danger">No se pudo vincular</Badge>}
           </div>
           <p className="mt-0.5 text-sm text-muted">
             Ganás {POINTS_PER_SUMMARY} puntos en el club del gimnasio cada vez que se aprueba un resumen tuyo en el foro.
@@ -87,6 +88,22 @@ export function ClubSection() {
           <Button className="mt-3 w-full sm:w-auto" onClick={() => void handleLink()} disabled={linking}>
             <Gift size={16} />
             {linking ? 'Vinculando…' : 'Vincular mi cuenta del club'}
+          </Button>
+        </div>
+      )}
+
+      {club?.status === 'fallida' && (
+        <div className="mt-4">
+          <div className="flex items-start gap-2 rounded-xl bg-danger/10 px-3 py-2.5 text-sm text-danger">
+            <AlertCircle size={16} className="mt-0.5 shrink-0" />
+            <span>
+              El club no aceptó la vinculación. Podés volver a intentarlo; tus puntos ganados no se pierden y se acreditan
+              cuando quede vinculada.
+            </span>
+          </div>
+          <Button className="mt-3 w-full sm:w-auto" onClick={() => void handleLink()} disabled={linking}>
+            <RefreshCw size={16} />
+            {linking ? 'Vinculando…' : 'Volver a intentar'}
           </Button>
         </div>
       )}
@@ -121,7 +138,7 @@ export function ClubSection() {
       {!!club && club.pendingPoints > 0 && (
         <p className="mt-3 text-sm text-subtle">
           {club.pendingPoints} puntos ganados todavía no se acreditaron
-          {club.status === 'vinculada' ? ': se acreditan solos en unos minutos.' : ': se acreditan cuando vincules tu cuenta.'}
+          {club.status === 'vinculada' ? ': se acreditan solos en unos minutos.' : ': se acreditan cuando tu cuenta quede vinculada.'}
         </p>
       )}
 
@@ -131,7 +148,7 @@ export function ClubSection() {
         </div>
       )}
 
-      {!!club && club.status !== 'sin_vincular' && (
+      {!!club && (club.status === 'pendiente' || club.status === 'vinculada') && (
         <Button variant="ghost" size="sm" className="mt-3" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={14} />
           Actualizar
